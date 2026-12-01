@@ -22,13 +22,22 @@
 #     on the wing (1 = stagnation; -3: the suction peak of a high-lift wing,
 #     -1 for the Ahmed body), Cp0 from 0 to 1 (1 = free stream), |U| from 0
 #     to 1.5 Uinf, y+ in log scale one decade around the design value;
-#   - cameras: view directions as recorded; distances, frames and focal
-#     points scaled with the body (L = length, H = height).
+#   - cameras: view directions as recorded; focal points at the centre of
+#     the bounding box of the STL, zoom from its size (fitted, far): the
+#     whole wing with its pylons and mount fills about 85 % of the image;
+#     the sections are framed on the wing elements (H = their height) and
+#     drawn with only the walls behind them (behind), or the near endplate
+#     would hide them;
+#   - URANS (pimpleFoam): if the walls carry CpMean (system/fieldAverage,
+#     system/CpMean), every field image shows the time-averaged flow: CpMean,
+#     UMean, Cp0Mean, kMean, pMean (system/reportFunctions makes the planes,
+#     iso-surfaces and streamlines from them too); y+ and the wall shear
+#     stress stay those of the last time written.
 #
 # Output (PNG): cp_side, cp_top, cp_bottom, cp_rear, yplus_body, yplus_1_3,
 #               yplus_45_55, wss_side, wss_top, u_midplane, cp_midplane,
 #               cp0_wake, streamlines, streamlines_top, streamlines_bottom,
-#               streamlines_side, q_iso, cp0_iso,
+#               streamlines_side, q_iso, cp0_iso, vortices, vortices_rear,
 #               plane_<x|y|z>_<U|k|p|Cp0>_<01..N> (nPlanes per direction,
 #               meshParameters; skipped with REPORT_PLANES=0)
 #        (TeX): planes.tex, the tables of the planes for the report
@@ -89,8 +98,25 @@ ground = max(ground, var['stlZmin'] - 0.5 * H)
 zMid = zTop - 0.5 * H                            # mid-height of the wing elements
 zBottom = zTop - H                               # underbody
 uInf = var['uInf']
-# centre of the body (legs included): focal point of the body views
-centre = [0.5 * (x0 + x1), y0, 0.5 * (zTop + ground)]
+# frames from the bounding box of the STL (wing, pylons, mount): its centre
+# is the focal point of the views of the whole wing, its size fixes the zoom
+zLo, zHi = var.get('stlZmin', zBottom), var.get('stlZmax', zTop)
+LZ = zHi - zLo                                   # height of the whole STL
+centre = [0.5 * (x0 + x1), y0, 0.5 * (zLo + zHi)]
+R = 0.5 * math.sqrt(L ** 2 + (2 * W) ** 2 + LZ ** 2)   # radius of the box
+
+
+def fitted(width, height, fill=0.85):
+    """half image height of a parallel view that shows width x height with
+    the given fill fraction of the image"""
+    return max(width / ASPECT, height) / (2 * fill)
+
+
+def far(scale=1.0):
+    """camera distance of a perspective view (30 deg) that shows the
+    whole STL, with a margin"""
+    return 1.1 * scale * R / math.sin(math.radians(15.0))
+
 
 # ----------------------------------------------------------------- helpers
 view = CreateView('RenderView')
@@ -186,7 +212,8 @@ def colour(source, assoc, field, preset, vmin, vmax, black=True, log=False,
            component=None, below=None, above=None):
     """show source coloured by field, with a fixed scale and its legend
     (only this one: the legends of the previous fields are hidden)"""
-    for f in ('Cp', 'Cp0', 'U', 'yPlus', 'Cf', 'Umag', 'k', 'p'):
+    for f in ('Cp', 'Cp0', 'U', 'yPlus', 'Cf', 'Umag', 'k', 'p',
+              'CpMean', 'Cp0Mean', 'UMean', 'kMean', 'pMean'):
         GetScalarBar(GetColorTransferFunction(f), view).Visibility = 0
     d = Show(source, view)
     d.SetRepresentationType('Surface')
@@ -240,6 +267,18 @@ def save(name):
     print('  written ' + name + '.png')
 
 
+def behind(source, y):
+    """the walls beyond the plane y = const (the side y > const), for the
+    views of a section from -Y: the walls in front of the section (the near
+    endplate, the pylons, the mount) would hide it"""
+    c = Clip(Input=source, ClipType='Plane')
+    c.ClipType.Origin = [0.0, y, 0.0]
+    c.ClipType.Normal = [0.0, 1.0, 0.0]
+    c.Invert = 0                                 # keep the side y > const
+    c.UpdatePipeline()
+    return c
+
+
 def clear():
     for s in GetSources().values():
         d = GetDisplayProperties(s, view)
@@ -255,21 +294,30 @@ if walls is None:
     sys.exit('no walls surface (function "wingSurfaces"): no images')
 wallsFull = mirror(walls)
 
+# steady RANS: the fields of the last time; URANS: their time averages
+MEAN = 'CpMean' in walls.CellData.keys()
+def fld(name):
+    return name + 'Mean' if MEAN else name
+CP, UF, CP0, KF, PF = fld('Cp'), fld('U'), fld('Cp0'), fld('k'), fld('p')
+print('  fields: ' + ('time averages (URANS)' if MEAN else 'last time'))
+
 # ======================================== 1-3: Cp on the wing (trace_cp.py)
 CPMIN = -3.0                                     # suction peak of the wing
-colour(wallsFull, 'CELLS', 'Cp', 'Turbo', CPMIN, 1.0)
+colour(wallsFull, 'CELLS', CP, 'Turbo', CPMIN, 1.0)
 # side (+Y) and top (-Z) views, parallel: the body fills 3/4 of the image
 # width from the side and 1/2 from above (as framed in the trace)
-parallel(centre, [0, 1, 0], [0, 0, 1], L / (2 * 0.75 * ASPECT))
+# side (+Y), top (-Z) and bottom (+Z) views, parallel: the whole STL fills
+# 85 % of the image (fitted)
+parallel(centre, [0, 1, 0], [0, 0, 1], fitted(L, LZ))
 save('cp_side')
-parallel(centre, [0, 0, -1], [0, 1, 0], max(L / (2 * 0.5 * ASPECT), 1.1 * W))
+parallel(centre, [0, 0, -1], [0, 1, 0], fitted(L, 2 * W))
 save('cp_top')
 # from below: the suction side of the inverted wing
-parallel(centre, [0, 0, 1], [0, 1, 0], max(L / (2 * 0.5 * ASPECT), 1.1 * W))
+parallel(centre, [0, 0, 1], [0, 1, 0], fitted(L, 2 * W))
 save('cp_bottom')
-# from behind, above and beside: slant and base (direction from the trace,
-# distance about twice the body length)
-perspective(centre, [-1.597, -1.399, -0.747], 2.15 * L, [-0.272, -0.193, 0.943])
+# from behind, above and beside (direction from the trace), far enough for
+# the whole STL
+perspective(centre, [-1.597, -1.399, -0.747], far(), [-0.272, -0.193, 0.943])
 save('cp_rear')
 clear()
 
@@ -280,7 +328,7 @@ cut = Slice(Input=walls, SliceType='Plane')
 cut.SliceType.Origin = [centre[0], var.get('cutY', y0), centre[2]]
 cut.SliceType.Normal = [0.0, 1.0, 0.0]
 SaveData(os.path.join(outDir, 'cp_centreline.csv'),
-         proxy=CellCenters(Input=cut), PointDataArrays=['Cp'])
+         proxy=CellCenters(Input=cut), PointDataArrays=[CP])
 print('  written cp_centreline.csv')
 
 # ===================================== 4: y+ on the body (trace_yplus.py)
@@ -289,7 +337,7 @@ yp = var.get('yPlus', 1.0)
 colour(wallsFull, 'CELLS', 'yPlus', 'Viridis (matplotlib)', yp / 10, yp * 10,
        log=True)
 # from below, in front and beside: nose, side, underbody and legs
-perspective(centre, [0.459, 0.839, 0.295], 1.6 * L,
+perspective(centre, [0.459, 0.839, 0.295], far(),
             [-0.085, -0.289, 0.954])
 save('yplus_body')
 # the two ranges of the post-processing guidelines: 1-3 (first cell well
@@ -312,9 +360,9 @@ cf = Calculator(Input=wallsFull, AttributeType='Cell Data',
                 Function='mag(wallShearStress)/%g' % (0.5 * uInf ** 2))
 colour(cf, 'CELLS', 'Cf', 'Viridis (matplotlib)', 0.0, 2 * var.get('cf', 0.003),
        above=[0.97, 0.97, 0.97])
-parallel(centre, [0, 1, 0], [0, 0, 1], L / (2 * 0.75 * ASPECT))
+parallel(centre, [0, 1, 0], [0, 0, 1], fitted(L, LZ))
 save('wss_side')
-parallel(centre, [0, 0, -1], [0, 1, 0], L / (2 * 0.5 * ASPECT))
+parallel(centre, [0, 0, -1], [0, 1, 0], fitted(L, 2 * W))
 save('wss_top')
 clear()
 
@@ -322,16 +370,18 @@ clear()
 # section y = cutY (function "wingSurfaces"), seen from the side with the body
 section = vtk('wingSurfaces', 'midPlane')
 if section is not None:
-    body(walls, 0.39)
-    colour(section, 'POINTS', 'U', 'Turbo', 0.0, 1.5 * uInf, black=False,
+    # only the walls behind the section: inside the profile of the wing (no
+    # cells there) they show as grey, the rest of the wing is hidden
+    body(behind(walls, var.get('cutY', y0)), 0.39)
+    colour(section, 'POINTS', UF, 'Turbo', 0.0, 1.5 * uInf, black=False,
            component='Magnitude')
-    # side view from the ground up: from 0.75 H before the nose to 4 H
-    # behind the base (near wake), as framed in the trace
+    # side view centred on the wing: from 0.75 H before the leading edge to
+    # 4 H behind the trailing edge (near wake), as framed in the trace
     xa, xb = x0 - 0.75 * H, x1 + 4.0 * H
     half_mid = (xb - xa) / (2 * ASPECT)
     parallel([0.5 * (xa + xb), y0, zMid], [0, 1, 0], [0, 0, 1], half_mid)
     save('u_midplane')
-    colour(section, 'POINTS', 'Cp', 'Fast', CPMIN, 1.0, black=False)
+    colour(section, 'POINTS', CP, 'Fast', CPMIN, 1.0, black=False)
     save('cp_midplane')
     clear()
 
@@ -340,10 +390,10 @@ if section is not None:
 wake = vtk('wingSurfaces', 'wakePlane')
 if wake is not None:
     body(wallsFull, 0.37)
-    colour(mirror(wake), 'POINTS', 'Cp0', 'Viridis (matplotlib)', 0.0, 1.0)
-    # from behind (-X), centred on the symmetry plane, from the ground up to
-    # three body heights
-    parallel([x1, y0, zMid + 0.5 * H], [-1, 0, 0], [0, 0, 1], 1.5 * H)   # the wake goes up
+    colour(mirror(wake), 'POINTS', CP0, 'Viridis (matplotlib)', 0.0, 1.0)
+    # from behind (-X), centred on the centre plane; three wing heights,
+    # from H below the wing to 2 H above it: the wake goes up
+    parallel([x1, y0, zMid + 0.5 * H], [-1, 0, 0], [0, 0, 1], 1.5 * H)
     save('cp0_wake')
     clear()
 
@@ -356,42 +406,41 @@ nose = vtk('noseStreamlines', 'tracks')
 if nose is not None:
     lines = mirrorLines(nose)
     body(wallsFull, 0.34)
-    colour(lines, 'POINTS', 'U', 'Fast', 0.0, 1.5 * uInf,
+    colour(lines, 'POINTS', UF, 'Fast', 0.0, 1.5 * uInf,
            component='Magnitude')
     # 3D view from the front, above and beside (direction from the trace,
     # almost parallel: recorded with a narrow view angle); image centre
     # moved downstream to include the near wake
     parallel([centre[0] + 0.31 * L, y0 - 0.07 * L, centre[2] + 0.13 * L],
-             [0.403, 0.770, -0.495], [0.172, 0.467, 0.867], 0.58 * L)
+             [0.403, 0.770, -0.495], [0.172, 0.467, 0.867], 1.1 * R)
     save('streamlines')
     # from above (-Z): body and wake, centred 0.4 L behind the body centre
+    half = fitted(1.8 * L, 2 * W)                # wing and near wake
     parallel([centre[0] + 0.4 * L, y0, centre[2]], [0, 0, -1], [0, 1, 0],
-             0.63 * L)
+             half)
     save('streamlines_top')
     # from below (+Z, the ground is not drawn): underbody, legs and the flow
     # under the body; same frame as from above, flow again from left to
     # right. In perspective (30 deg, distance for the same image height):
     # the legs are vertical, and in a parallel view along their axis they
     # would collapse into circles of zero area and disappear
-    half = 0.63 * L
     perspective([centre[0] + 0.4 * L, y0, centre[2]], [0, 0, 1],
                 half / math.tan(math.radians(15.0)), [0, -1, 0])
     save('streamlines_bottom')
 
-    # --------------------------- 10: the wake vortices, side view
-    # the recirculation behind the base is closed: the lines from the nose
-    # pass round it. The lines of system/wakeStreamlines (seeds H/4 behind
-    # the base, over its lower half and the middle half of the width) draw
-    # the two recirculating vortices; seen from the side (+Y) together with
-    # the lines from the nose
+    # --------------------------- 10: the tip vortices, side view
+    # the lines of system/wakeStreamlines (seeds around the endplate tips,
+    # H/4 behind the wing) run through the tip vortices; seen from the side
+    # (+Y) together with the lines from the leading edge
     base = vtk('wakeStreamlines', 'tracks')
     if base is not None:
-        colour(mirrorLines(base), 'POINTS', 'U', 'Fast', 0.0, 1.5 * uInf,
+        colour(mirrorLines(base), 'POINTS', UF, 'Fast', 0.0, 1.5 * uInf,
                component='Magnitude')
-    # side view: from H/2 before the nose to 2.5 H behind the base (near
-    # wake), centred on the body
-    xa, xb = x0 - 0.5 * H, x1 + 2.5 * H
-    parallel([0.5 * (xa + xb), y0, zMid], [0, 1, 0], [0, 0, 1],
+    # side view: from H/2 before the leading edge to 2.5 H behind the
+    # trailing edge (near wake), centred on the wing
+    # (the wake goes up: centred H/2 above the wing elements, frame enlarged)
+    xa, xb = x0 - 0.5 * H, x1 + 4.0 * H
+    parallel([0.5 * (xa + xb), y0, zMid + 0.5 * H], [0, 1, 0], [0, 0, 1],
              (xb - xa) / (2 * ASPECT))
     save('streamlines_side')
     clear()
@@ -406,12 +455,12 @@ def iso(name):
     if s is None:
         return None
     return Calculator(Input=mirror(s), ResultArrayName='Umag',
-                      Function='mag(U)/%g' % uInf)
+                      Function='mag(%s)/%g' % (UF, uInf))
 
 
 # from behind, above and beside (as cp_rear), farther away to include the
 # near wake
-rear = ([x1, y0, zc], [-1.597, -1.399, -0.747], 2.6 * L,
+rear = ([x1, y0, zc], [-1.597, -1.399, -0.747], far(1.2),
         [-0.272, -0.193, 0.943])
 for name, image in (('Q', 'q_iso'), ('Cp0', 'cp0_iso')):
     surface = iso(name)
@@ -421,6 +470,29 @@ for name, image in (('Q', 'q_iso'), ('Cp0', 'cp0_iso')):
     colour(surface, 'POINTS', 'Umag', 'Turbo', 0.0, 1.5)
     perspective(*rear)
     save(image)
+    clear()
+
+# ================== 12b: tip vortices, as the C-pillar vortices of the Ahmed
+# body: the lines through the vortex cores (system/wakeStreamlines, seeds
+# around the endplate tips) spiral downstream; with the Q iso-surface,
+# half transparent. From behind, above and beside, and from behind (-X),
+# where the spirals show as circles around the two cores
+tips = vtk('wakeStreamlines', 'tracks')
+if tips is not None:
+    body(wallsFull, 0.55)
+    surface = iso('Q')
+    if surface is not None:
+        d = colour(surface, 'POINTS', 'Umag', 'Turbo', 0.0, 1.5)
+        d.Opacity = 0.3
+    colour(mirrorLines(tips), 'POINTS', UF, 'Fast', 0.0, 1.5 * uInf,
+           component='Magnitude')
+    perspective([x1 + 0.5 * L, y0, zMid], [-1.597, -1.399, -0.747],
+                far(1.3), [-0.272, -0.193, 0.943])
+    save('vortices')
+    # from behind: the whole span and the wake that goes up
+    parallel([x1 + H, y0, zMid + 0.5 * H], [-1, 0, 0], [0, 0, 1],
+             fitted(2.4 * W, 3 * H))
+    save('vortices_rear')
     clear()
 
 # ================== 13: planes (guidelines of the course: 16 per direction)
@@ -438,17 +510,19 @@ if os.environ.get('REPORT_PLANES', '1') != '0' and N > 0:
     plane = {(d, i): vtk('planes', '%s%02d' % (d, i + 1))
              for d in 'xyz' for i in range(N)}
     # k: one scale for all the planes, from 0 to its maximum on the x planes
-    kMax = max([plane['x', i].PointData['k'].GetRange()[1]
+    kMax = max([plane['x', i].PointData[KF].GetRange()[1]
                 for i in range(N) if plane['x', i] is not None] or [0.0]) \
         or uInf ** 2
     q = 0.5 * uInf ** 2            # p from -q/2 to q/2: Cp from -0.5 to 0.5
-    fields = [('U', 'Turbo', 0.0, 1.5 * uInf, 'Magnitude', '$|U|$ [m/s]'),
-              ('k', 'Viridis (matplotlib)', 0.0, kMax, None,
-               '$k$ [m$^2$/s$^2$]'),
-              ('p', 'Cool to Warm', -0.5 * q, 0.5 * q, None,
-               '$p/\\rho$ [m$^2$/s$^2$]'),
-              ('Cp0', 'Viridis (matplotlib)', 0.0, 1.0, None,
-               '$C_{p,\\mathrm{tot}}$')]
+    avg = 'Time-averaged ' if MEAN else ''
+    fields = [(UF, 'Turbo', 0.0, 1.5 * uInf, 'Magnitude',
+               avg + '$|U|$ [m/s]'),
+              (KF, 'Viridis (matplotlib)', 0.0, kMax, None,
+               avg + '$k$ [m$^2$/s$^2$]'),
+              (PF, 'Cool to Warm', -0.5 * q, 0.5 * q, None,
+               avg + '$p/\\rho$ [m$^2$/s$^2$]'),
+              (CP0, 'Viridis (matplotlib)', 0.0, 1.0, None,
+               avg + '$C_{p,\\mathrm{tot}}$')]
     # cameras: parallel, the box (mirrored for x and z) fills the image
     xc = 0.5 * (lo['x'] + hi['x'])
     asp = SMALL[0] / SMALL[1]

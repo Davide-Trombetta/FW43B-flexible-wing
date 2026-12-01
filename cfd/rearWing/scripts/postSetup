@@ -16,7 +16,7 @@
 #        system/reportGeometry (dictionaries for system/reportFunctions)
 #          planeSurfaces     nPlanes cut planes per direction (x, y, z)
 #          noseSeeds         streamline seeds in front of the nose
-#          wakeSeeds         streamline seeds in the base recirculation
+#          wakeSeeds         streamline seeds around the endplate tips
 #
 #  section: at y = yCentre + sectionY W (meshParameters; 0 for the
 #    symmetry plane of a half model), moved by half a surface cell so that it
@@ -37,12 +37,15 @@
 #    - Q iso-surface: Q = QStar (uInf/H)^2 (QStar in constant/caseSettings),
 #      Q made dimensionless with the body time scale H/uInf;
 #    - streamline seeds (as in the ParaView traces): a grid two surface cells
-#      in front of the nose, over 90 % of the frontal section, and a grid a
-#      quarter of H behind the base, over the lower half of the base and the
-#      middle half of the width (the vortices of the base recirculation);
-#      one line every H/10; half model: only y >= yCentre (the images
-#      mirror them), at half a spacing from the symmetry plane so that no
-#      seed lies on a boundary face;
+#      in front of the nose, over 90 % of the frontal section, and two grids
+#      a quarter of H behind the trailing point around the tips of the
+#      endplates (|y| from 0.75 W to 1.15 W, z from H/2 below the wing
+#      elements to H/4 above them), where the tip vortices of the wing roll
+#      up: the lines through their cores spiral, as those of the C-pillar
+#      vortices of the Ahmed body (the Ahmed version seeded the base
+#      recirculation instead); one line every H/10; half model: only
+#      y >= yCentre (the images mirror them), at half a spacing from the
+#      symmetry plane so that no seed lies on a boundary face;
 #    - tracking steps: nSubCycle (5, streamlines.cfg) steps per cell, along
 #      twice the path from the seeds to the end of the wake box (the lines
 #      that loop in the wake), in surface cells (the smallest outside the
@@ -124,8 +127,12 @@ seeds () {
     echo
     echo "wakeSeeds"
     echo "("
-    if [ "$halfModel" = yes ]; then Y1=$yCentre; else Y1=$(calc "$yCentre - 0.5 * $W"); fi
-    seeds $(calc "$stlXmax + $H / 4") $Y1 $(calc "$yCentre + 0.5 * $W") $ZB $ZC
+    # tip vortices: around each endplate tip (only +y for a half model)
+    XT=$(calc "$stlXmax + $H / 4")
+    ZT0=$(calc "$ZB - $H / 2"); ZT1=$(calc "$bodyTop + $H / 4")
+    seeds $XT $(calc "$yCentre + 0.75 * $W") $(calc "$yCentre + 1.15 * $W") $ZT0 $ZT1
+    [ "$halfModel" = yes ] ||
+        seeds $XT $(calc "$yCentre - 1.15 * $W") $(calc "$yCentre - 0.75 * $W") $ZT0 $ZT1
     echo ");"
 } > system/reportGeometry
 

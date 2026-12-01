@@ -5,7 +5,7 @@
 #  Usage: scripts/report mesh       mesh report    (end of Allrun.pre)
 #         scripts/report [results]  results report (end of Allrun)
 #
-#  In:   logs/log.* (snappyHexMesh, checkMesh, simpleFoam), report/mesh/fig/mesh_*.png
+#  In:   logs/log.* (snappyHexMesh, checkMesh, the solver), report/mesh/fig/mesh_*.png
 #        (viewMesh.py), postProcessing/ (functions of system/functions),
 #        system/meshParameters, system/meshVariables,
 #        constant/caseSettings (CdReference, optional),
@@ -23,7 +23,7 @@
 #  cells). The planes, iso-surfaces and streamlines are first extracted by
 #  OpenFOAM, in parallel on the decomposed case and only at the last time
 #  (system/reportFunctions):
-#      mpirun -np <processors> simpleFoam -postProcess -parallel \
+#      mpirun -np <processors> <solver> -postProcess -parallel \
 #             -dict system/reportFunctions -latestTime
 #  (OpenFOAM.org: foamPostProcess -solver incompressibleFluid; serial if the
 #  case is not decomposed; skipped if already done for that time). ParaView
@@ -52,6 +52,15 @@
 #  transient is not over in the first half: the run is too short, and the
 #  remedy is more iterations, not a different search range).
 #  CdReference (an experimental value, if known) is only compared with.
+#
+#  URANS (application pimpleFoam in system/controlDict): the history is in
+#  physical time and oscillates with the vortex shedding of the wake, so the
+#  averaging window is not searched but given: from timeStart of
+#  system/fieldAverage to the end, the same window as the mean fields (UMean,
+#  pMean) that the images show and that the FEM load is taken from. MSER is
+#  then only a check that the start-up transient is over before timeStart.
+#  The spectrum of Cl in the window (tools/report/spectrum.py) gives the
+#  shedding frequency and the Strouhal number St = f H / Uinf.
 #------------------------------------------------------------------------------
 cd "${0%/*}/.." || exit 1
 . scripts/functions
@@ -264,6 +273,26 @@ NIT=$(tail -1 $OUT/coeffs.dat | awk '{ print $1 }')
 read FROM FROMCD FROMCL UNSTABLE WIN CDBM CDSE CLBM CLSE <<< \
     $(awk -v cd=3 -v cl=4 -f tools/mser.awk $OUT/coeffs.dat)
 
+#- URANS (pimpleFoam, $SOLVER from scripts/functions): the averaging window
+#  is that of system/fieldAverage (timeStart), the same as pMean passed to the
+#  FEM; the MSER start is kept as a check that the start-up transient is over
+#  by then (LATE = 1 if not). timeStart is read with its #eval computed
+#  (no -disableFunctionEntries): a number in seconds
+LATE=0
+AVGSTART=""
+if [ "$SOLVER" = pimpleFoam ]; then
+    AVGSTART=$(foamDictionary -entry timeStart -value system/fieldAverage 2> /dev/null)
+    if [ -n "$AVGSTART" ]; then
+        MSERFROM=$FROM
+        read FROM FROMCD FROMCL UNSTABLE WIN CDBM CDSE CLBM CLSE <<< \
+            $(awk -v cd=3 -v cl=4 -v from=$AVGSTART -f tools/mser.awk $OUT/coeffs.dat)
+        check "$MSERFROM > $FROM" && LATE=1
+        UNSTABLE=0          # the window is given, not searched
+    else
+        echo "warning: no timeStart in system/fieldAverage: window from the MSER rule"
+    fi
+fi
+
 # columns of coeffs.dat (coeffHistory): Time Cm Cd Cl Cl(f) Cl(r)
 # means, min, max and standard deviations over the stable part (rows from FROM on)
 read CD CDMIN CDMAX CL CLMIN CLMAX CLF CLR CM CDSD CLSD <<< $(awk -v f=$FROM '$1 >= f {
@@ -305,6 +334,8 @@ fi
 # point exception, MPI abort), endTime, or still running / interrupted
 ENDT=$(getEntry endTime system/controlDict)
 LAST=$(grep "^Time = " $LOGRUN 2> /dev/null | tail -1 | sed 's/^Time = //; s/s$//')
+# where the run is: an iteration (simpleFoam) or a physical time (pimpleFoam)
+if [ "$SOLVER" = pimpleFoam ]; then AT="at \$t = $LAST\$ s"; else AT="at iteration $LAST"; fi
 # with Allrun -continue the log holds every run one after the other: the
 # convergence message is looked for only in the last one (after the last
 # "Starting time loop"), or an earlier run that met residualControl would
@@ -316,15 +347,60 @@ if awk '/^Starting time loop/ { c = 0 } /solution converged/ { c = 1 }
 # -continue the log also holds the earlier, already resumed, runs)
 elif awk '/^Time = /{ t = "" } { t = t $0 "\n" } END { printf "%s", t }' $LOGRUN 2> /dev/null |
      grep -qE "FOAM FATAL|Floating point exception \(core|MPI_ABORT|sigFpe::sigHandler"; then
-    STOP="\\textbf{an error} at iteration $LAST (see \\texttt{logs/log.$SOLVER}); results up to the last time written"; STATUS=error
-    echo "warning: the run stopped with an error at iteration $LAST (see $LOGRUN)"
+    STOP="\\textbf{an error} $AT (see \\texttt{logs/log.$SOLVER}); results up to the last time written"; STATUS=error
+    echo "warning: the run stopped with an error at $LAST (see $LOGRUN)"
 elif grep -q "stopAt writeNow" logs/log.convergence log.convergence 2> /dev/null; then
     STOP="mean \$C_D\$ and \$C_L\$ converged: standard errors and drifts within \\texttt{cdTolerance} = \\num{$cdTolerance} of \$C_D\$ (\\texttt{scripts/convergenceMonitor})"; STATUS=converged-Cd
 elif [ -n "$LAST" ] && check "$LAST >= $ENDT"; then
-    STOP="maximum number of iterations (\\texttt{endTime})"; STATUS=endTime
+    if [ "$SOLVER" = pimpleFoam ]; then
+        STOP="end of the simulated time (\\texttt{endTime} = $ENDT s)"
+    else
+        STOP="maximum number of iterations (\\texttt{endTime})"
+    fi
+    STATUS=endTime
 else
-    STOP="interrupted at iteration $LAST, before \\texttt{endTime} = $ENDT"; STATUS=interrupted
+    STOP="interrupted $AT, before \\texttt{endTime} = $ENDT"; STATUS=interrupted
 fi
+
+#- texts that differ between steady RANS (iterations, MSER start) and URANS
+#  (physical time, averaging window of system/fieldAverage)
+NSTEPS=$(wc -l < $OUT/coeffs.dat)          # rows: one per iteration / time step
+if [ "$SOLVER" = pimpleFoam ]; then
+    # time step: from the history (deltaT of controlDict is an #eval)
+    DT=$(tail -2 $OUT/coeffs.dat | awk 'NR == 1 { t = $1 } NR == 2 { printf "%.6g", $1 - t }')
+    WINTXT="time averages from \$t = $FROM\$ to $NIT s (\\num{$WIN} time steps; start: \\texttt{timeStart} of \\texttt{system/fieldAverage}, see the section Convergence)"
+    if [ "$LATE" = 1 ]; then
+        CHECKTXT="\\textbf{Warning:} the MSER rule finds the end of the start-up transient at \$t = $MSERFROM\$ s, after the start of the window: the means still contain part of it. Raise \\texttt{timeStart} and \\texttt{endTime} and run again (a new run: the mean fields already include the transient)."
+        echo "warning: start-up transient until t = $MSERFROM s, after timeStart = $FROM s"
+    else
+        CHECKTXT="As a check, the MSER rule (Marginal Standard Error Rule: the first time \$d\$ that minimises \$\\sum_{i \\ge d} (y_i - \\bar y_d)^2 / (n - d)^2\$) applied to the whole history finds the end of the start-up transient at \$t = $MSERFROM\$ s, before the window: the means do not contain it."
+    fi
+    CONVTXT="The simulation is time-accurate (URANS, \\texttt{pimpleFoam}, fixed \$\\Delta t = \\num{$DT}\$ s): \$C_D\$ and \$C_L\$ oscillate with the vortex shedding in the wake and do not tend to a constant, so the run lasts a fixed time (\\texttt{endTime}) and the results are time averages. The window starts at \$t = $FROM\$ s (\\texttt{timeStart} of \\texttt{system/fieldAverage}); the same window gives the mean fields \\texttt{UMean} and \\texttt{pMean}, the load passed to the structural model. Standard errors of the means with 10 batch means: consecutive time steps are correlated, and each batch spans several shedding periods. $CHECKTXT"
+else
+    WINTXT="the stable part of the history, from iteration $FROM to $NIT ($WIN iterations; start found with the MSER rule, see the section Convergence)"
+    CONVTXT="The averages use only the stable part of the history of \$C_D\$ and \$C_L\$. Its start is found with the MSER rule (Marginal Standard Error Rule): the first iteration \$d\$ that minimises \$\\sum_{i \\ge d} (y_i - \\bar y_d)^2 / (n - d)^2\$, that is the uncertainty of the mean of the iterations that are kept. For this run \$d = $FROM\$ ($FROMCD for \$C_D\$, $FROMCL for \$C_L\$; the later is used).$([ "$UNSTABLE" = 1 ] && echo " \\textbf{Warning:} the start falls at the end of the search range (half of the iterations): the history is still in its transient, more iterations are needed.")"
+fi
+
+#- words that differ: the x axis of the histories, the run length, and the
+#  images (URANS: time averages, images.py; y+ and wall shear stress of the
+#  last time written)
+if [ "$SOLVER" = pimpleFoam ]; then
+    XCOL=time; AVG="time-averaged "; AVGC="Time-averaged "
+    NOW=" (instantaneous, last time written)"
+    WINSHORT="\$t = $FROM\$ to $NIT s"
+    RUNROW="Simulated time & \\SI{$NIT}{s}, \\num{$NSTEPS} time steps of \\SI{$DT}{s} \\\\ Stopped by & $STOP"
+    RESTXT="Initial residuals of each equation at each time step (\\texttt{solverInfo}): with a fixed number of PIMPLE outer iterations they do not have to fall, only to stay bounded."
+    INLETTXT="Mean pressure coefficient on the inlet patch (\\texttt{inletPressure}), every time step: the blockage of the wing felt upstream; it oscillates with the wake, its mean must settle."
+    COEFFTXT="History of \$C_D\$ and \$C_L\$ in time from \$t\$ = $(calc "$NIT / 10") s; the first tenth, the start from the potential flow, is left out. Dashed: means over the averaging window (from \$t = $FROM\$ s)."
+else
+    XCOL=iteration; AVG=""; AVGC=""; NOW=""
+    WINSHORT="iterations $FROM to $NIT"
+    RUNROW="Iterations & $NIT, stopped by: $STOP"
+    RESTXT="Initial residuals of each equation (\\texttt{solverInfo})."
+    INLETTXT="Mean pressure coefficient on the inlet patch (\\texttt{inletPressure}), every iteration: it must settle to a constant, the blockage of the wing felt upstream."
+    COEFFTXT="History of \$C_D\$ and \$C_L\$ from iteration $(calc "int($NIT / 10)"); the first tenth, the start from the initial field, is left out. Dashed: means over the stable part (from iteration $FROM)."
+fi
+
 # CPU time: with Allrun -continue each run restarts the clock, so the last
 # ExecutionTime of every run is added up
 CPU=$(awk '/^Starting time loop/ { s += t; t = 0 } /^ExecutionTime/ { t = $3 }
@@ -373,7 +449,7 @@ else
 fi
 
 # CSV data for the charts
-{   echo "iteration,Cm,Cd,Cl,ClF,ClR,CdMean,ClMean${CdReference:+,CdReference}"
+{   echo "$XCOL,Cm,Cd,Cl,ClF,ClR,CdMean,ClMean${CdReference:+,CdReference}"
     awk -v cd=$CD -v cl=$CL -v r="$CdReference" '{
         printf "%s,%s,%s,%s,%s,%s,%s,%s%s\n", $1, $2, $3, $4, $5, $6, cd, cl,
                (r == "" ? "" : "," r) }' $OUT/coeffs.dat
@@ -381,7 +457,7 @@ fi
 # only the equations that were solved (a column of N/A: field not solved,
 # e.g. epsilon with kOmegaSST); first rows of a field may be N/A too
 {   awk 'NR == FNR { for (i = 2; i <= NF; i++) if ($i != "N/A") ok[i] = 1; next }
-         FNR == 1 { split("iteration '"$(echo $RESCOLS | sed 's/_initial//g')"'", h, " ")
+         FNR == 1 { split("'"$XCOL"' '"$(echo $RESCOLS | sed 's/_initial//g')"'", h, " ")
                     printf "%s", h[1]; for (i = 2; i <= NF; i++) if (ok[i]) printf ",%s", h[i]; print "" }
          { bad = 0; for (i = 2; i <= NF; i++) if (ok[i] && $i == "N/A") bad = 1
            if (bad) next
@@ -395,21 +471,23 @@ if [ -f $FIG/cp_centreline.csv ]; then
     X0=$(calc "$xCofR - 0.25 * $refLength")
     awk -F, -v x0=$X0 -v c=$refLength '
         NR == 1 { for (i = 1; i <= NF; i++) { gsub(/"/, "", $i); col[$i] = i }
+                  cp = ("CpMean" in col) ? col["CpMean"] : col["Cp"]   # URANS: mean
                   print "xc,minusCp"; next }
-        { printf "%g,%g\n", ($col["Points:0"] - x0) / c, -$col["Cp"] }' \
+        { printf "%g,%g\n", ($col["Points:0"] - x0) / c, -$cp }' \
         $FIG/cp_centreline.csv > $OUT/cp_section.csv
 fi
 
 Q=$(calc "0.5 * $uInf * $uInf")                  # dynamic pressure (kinematic)
 # mean pressure on the inlet (system/inletPressure), as Cp
 if [ -n "$(dat inletPressure surfaceFieldValue.dat)" ]; then   # Time areaAverage(p)
-    { echo "iteration,CpInlet"
+    { echo "$XCOL,CpInlet"
       dat inletPressure surfaceFieldValue.dat |
           awk -v q=$Q '{ printf "%s,%g\n", $1, $2 / q }'; } > $OUT/inlet.csv
     CPIN=$(tail -1 $OUT/inlet.csv | cut -d, -f2)
 fi
 # profiles (system/profiles), last time written: x/H from the trailing
-# point, z/H from the bottom of the wing, velocity / Uinf, Cp, Cp0; the ESI
+# point, z/H from the bottom of the wing, velocity / Uinf, Cp, Cp0 (URANS:
+# of the mean fields UMean, pMean, Cp0Mean); the ESI
 # files (<line>_<fields>.xy) are merged by tools/readSets.py, columns by name
 PROF=$(ls -d postProcessing/profiles/* 2> /dev/null | sort -t/ -k3 -g | tail -1)
 ZB=$(calc "$bodyTop - $bodyHeight")
@@ -421,14 +499,18 @@ if [ -n "$PROF" ]; then
         line wake$i > /dev/null || continue
         { echo "zH,uU,wU,Cp0"
           line wake$i | awk -v zb=$ZB -v H=$bodyHeight -v u=$uInf '
-              /^#/ { for (i = 2; i <= NF; i++) c[$i] = i - 1; next }
-              { printf "%g,%g,%g,%g\n", ($1 - zb) / H, $c["Ux"] / u, $c["Uz"] / u, $c["Cp0"] }'
+              /^#/ { for (i = 2; i <= NF; i++) c[$i] = i - 1
+                     m = ("UMeanx" in c) ? "Mean" : ""      # URANS: the means
+                     ux = c["U" m "x"]; uz = c["U" m "z"]; c0 = c["Cp0" m]; next }
+              { printf "%g,%g,%g,%g\n", ($1 - zb) / H, $ux / u, $uz / u, $c0 }'
         } > $OUT/profile$i.csv
     done
     line centreline > /dev/null && { echo "xH,uU,Cp"
         line centreline | awk -v x1=$stlXmax -v H=$bodyHeight -v u=$uInf -v q=$Q '
-            /^#/ { for (i = 2; i <= NF; i++) c[$i] = i - 1; next }
-            { printf "%g,%g,%g\n", ($1 - x1) / H, $c["Ux"] / u, $c["p"] / q }'
+            /^#/ { for (i = 2; i <= NF; i++) c[$i] = i - 1
+                   m = ("UMeanx" in c) ? "Mean" : ""        # URANS: the means
+                   ux = c["U" m "x"]; pp = c["p" m]; next }
+            { printf "%g,%g,%g\n", ($1 - x1) / H, $ux / u, $pp / q }'
         } > $OUT/centreline.csv
 fi
 
@@ -444,6 +526,29 @@ for r in $(echo "$wallPatches" | tr -d '()'); do
               printf "\\texttt{%s} & \\num{%.2f} & \\num{%.2f} \\\\\n", n, k * d / m, -k * l / m } }' $OUT/forces_$r.dat)
 "
 done
+
+# URANS: shedding frequency and Strouhal number St = f H / Uinf from the
+# spectrum of Cl in the averaging window (tools/report/spectrum.py, plain
+# python3); periods per batch: the batches of the standard errors must span
+# at least one period each
+FSHED=""
+if [ "$SOLVER" = pimpleFoam ]; then
+    read FSHED STSHED ASHED FCD STCD ACD NPER <<< \
+        $(python3 tools/report/spectrum.py $OUT/coeffs.dat $FROM $uInf $bodyHeight \
+              $OUT/spectrum.csv 2> $OUT/log.spectrum)
+    [ "$FSHED" = - ] && FSHED=""
+    if [ -n "$FSHED" ]; then
+        TSHED=$(fmt 2 "1000 / $FSHED")                  # period [ms]
+        SPP=$(fmt 0 "1 / ($FSHED * $DT)")               # time steps per period
+        BPER=$(fmt 1 "$WIN / 10 * $DT * $FSHED")        # periods per batch
+        SHEDTXT="The amplitude spectrum of \$C_L\$ over the averaging window (Hann window, \\texttt{tools/report/spectrum.py}) has its highest peak at \\SI{$FSHED}{Hz}: period \\SI{$TSHED}{ms}, $SPP time steps per period, $NPER periods in the window. Strouhal number \$St = f H / U_\\infty\$ = \\num{$STSHED} (\$H\$ = \\SI{$bodyHeight}{m}, height of the wing elements). Amplitude of the \$C_L\$ oscillation at the peak: \\num{$ASHED}; \$C_D\$: \\num{$ACD} at \\SI{$FCD}{Hz}. Each of the 10 batches of the standard errors spans $BPER periods."
+        check "$BPER < 1" && SHEDTXT="$SHEDTXT \\textbf{Warning:} less than one period per batch: the standard errors are underestimated, a longer window is needed."
+        check "$NPER < 10" && SHEDTXT="$SHEDTXT \\textbf{Warning:} fewer than 10 periods in the window: the means are uncertain, a longer window (\\texttt{endTime}) is needed."
+        echo "shedding: f = $FSHED Hz (Cl), St = $STSHED, $NPER periods in the window"
+    else
+        SHEDTXT="No dominant frequency was found in \$C_L\$ (window too short, or no periodic shedding at this flap angle)."
+    fi
+fi
 
 # charts (tools/report/plots.py)
 if [ -n "$PVBATCH" ]; then
@@ -464,7 +569,7 @@ Cells (see the mesh report) & \\num{${CELLS:-0}} \\\\
 Flap angle & ${ANGLE:-?}\\,\\si{\\degree} \\\\
 Layers on \\texttt{$REF1TEX}: mean / design & ${LAYAVG:-?} / $nLayers \\\\
 Processors & $NPROC \\\\
-Iterations & $NIT, stopped by: $STOP \\\\
+$RUNROW \\\\
 CPU time & \\SI{${CPU:-0}}{s} \\\\\\bottomrule
 \\end{tabular}
 \\end{table}
@@ -478,7 +583,7 @@ CPU time & \\SI{${CPU:-0}}{s} \\\\\\bottomrule
 \$C_{L,\\mathrm{front}}\$, \$C_{L,\\mathrm{rear}}\$ & \\num{$CLF}, \\num{$CLR} & & & & \\\\
 \$C_M\$ & \\num{$CM} & & & & \\\\\\bottomrule
 \\end{tabular}
-\\caption{Aerodynamic coefficients over the stable part of the history, from iteration $FROM to $NIT ($WIN iterations; start found with the MSER rule, see the section Convergence); standard error of the mean with 10 batch means (the uncertainty of the mean due to the finite number of iterations); variance = \$\\sigma^2\$
+\\caption{Aerodynamic coefficients: $WINTXT; standard error of the mean with 10 batch means (the uncertainty of the mean due to the finite length of the history); variance = \$\\sigma^2\$
 (\$A_\\mathrm{ref}\$ = ${refArea:-frontal} area, \\SI{$refAreaValue}{m^2}; \$l_\\mathrm{ref}\$ = chord of the wing elements, \\SI{$refLength}{m}; lift along \$+z\$: downforce gives \$C_L<0\$).}
 \\end{table}
 $([ -n "$CdReference" ] && echo "\noindent Experimental \$C_D\$: \num{$CdReference}; difference \SI{$CDERR}{\percent}.")
@@ -493,7 +598,7 @@ Downforce \$L = -F_z\$ & \\num{$(f2 $(calc "-1 * $FL"))} & \\num{$(f2 $(calc "-1
 Friction \$F_f\$ & \\num{$FDVf} & \\num{$FF2} & \$C_f\$ = \\num{$CFW} \\\\\\midrule
 Efficiency \$E = L/D\$ & \\multicolumn{3}{c}{\\num{$EFF}} \\\\\\bottomrule
 \\end{tabular}
-\\caption{Forces on the walls (\\texttt{forces} function), mean over the same iterations as the coefficients (from $FROM to $NIT).
+\\caption{Forces on the walls (\\texttt{forces} function), mean over the same window as the coefficients ($WINSHORT).
 Friction: the wall shear stress integrated over the walls, along the flow; it is \\SI{$PDV}{\\percent} of the drag, the rest (\\SI{$PDP}{\\percent}, \\num{$FDPf} N) is pressure drag.
 \$C_f = F_f / (0.5 \\rho_\\infty U_\\infty^2 S_\\mathrm{wet})\$, mean skin-friction coefficient over the wetted area (\$c_f\$ = \\num{$cf} assumed for the near-wall mesh).
 $([ "$halfModel" = yes ] && echo "The simulation covers half of the wing (symmetry plane): whole wing = twice the simulated half." || echo "The simulation covers the whole wing.")
@@ -507,17 +612,26 @@ $([ -n "$REGROWS" ] && cat <<REG
 Region & drag [N] & downforce [N] \\\\\\midrule
 $REGROWS\\bottomrule
 \\end{tabular}
-\\caption{Forces of each part of the wing (one \\texttt{forces} function per region of the STL, \\texttt{system/regionForces}), pressure and viscous, mean over the same iterations; whole wing.}
+\\caption{Forces of each part of the wing (one \\texttt{forces} function per region of the STL, \\texttt{system/regionForces}), pressure and viscous, mean over the same window; whole wing.}
 \\end{table}
 REG
 )
 
 \\section{Convergence}\\label{sec:convergence}
-The averages use only the stable part of the history of \$C_D\$ and \$C_L\$. Its start is found with the MSER rule (Marginal Standard Error Rule): the first iteration \$d\$ that minimises \$\\sum_{i \\ge d} (y_i - \\bar y_d)^2 / (n - d)^2\$, that is the uncertainty of the mean of the iterations that are kept. For this run \$d = $FROM\$ ($FROMCD for \$C_D\$, $FROMCL for \$C_L\$; the later is used).$([ "$UNSTABLE" = 1 ] && echo " \\textbf{Warning:} the start falls at the end of the search range (half of the iterations): the history is still in its transient, more iterations are needed.")
+$CONVTXT
 
-$(fig residuals "Initial residuals of each equation (\\texttt{solverInfo}).")
-$(fig inlet "Mean pressure coefficient on the inlet patch (\\texttt{inletPressure}), every iteration$([ -n "$CPIN" ] && echo "; last value \\num{$CPIN}"): it must settle to a constant, the blockage of the wing felt upstream.")
-$(fig coeffs "History of \$C_D\$ and \$C_L\$ from iteration $(calc "int($NIT / 10)"); the first tenth, the start from the initial field, is left out. Dashed: means over the stable part (from iteration $FROM).")
+$(fig residuals "$RESTXT")
+$(fig inlet "$INLETTXT$([ -n "$CPIN" ] && echo " Last value \\num{$CPIN}.")")
+$(fig coeffs "$COEFFTXT")
+$([ "$SOLVER" = pimpleFoam ] && cat <<UNS
+
+\\section{Unsteadiness: wake shedding}
+$SHEDTXT
+
+$(fig coeffs_zoom "\$C_D\$ and \$C_L\$ over the last quarter of the averaging window: the single shedding cycles. Dashed: means over the whole window.")
+$(fig spectrum "Amplitude spectrum of \$C_D\$ and \$C_L\$ over the averaging window, up to five times the frequency of the \$C_L\$ peak.")
+UNS
+)
 
 \\section{Wall: \$y^+\$}
 $([ -n "$YPROWS" ] && cat <<YPT
@@ -527,49 +641,51 @@ Patch & min & max & mean \\\\\\midrule
 $YPROWS
 \\bottomrule
 \\end{tabular}
-\\caption{\$y^+\$ of the first cell centre on each wall at the last iteration (function \\texttt{yPlus}); design value $yPlus at \$U_\\infty\$ = \\SI{$uInf}{m/s}.}
+\\caption{\$y^+\$ of the first cell centre on each wall at the last time written (function \\texttt{yPlus}); design value $yPlus at \$U_\\infty\$ = \\SI{$uInf}{m/s}.}
 \\end{table}
 YPT
 )
-$(fig yplus_body "\$y^+\$ on the wing (log scale).")
+$(fig yplus_body "\$y^+\$ on the wing (log scale)$NOW.")
 $(fig yplus_1_3 "\$y^+\$ from 1 to 3 (dark grey: below 1, light grey: above 3).")
 $(fig yplus_45_55 "\$y^+\$ from 4.5 to 5.5, the edge of the viscous sublayer (dark grey: below, light grey: above).")
 
 \\section{Wall: shear stress}
-$(fig wss_side "Skin-friction coefficient \$C_f = |\\tau_w| / (0.5 \\rho U_\\infty^2)\$ on the wing, side view (\\texttt{wallShearStress}); white: \$C_f\$ above twice the design value \$c_f\$ = \\num{$cf}.")
+$(fig wss_side "Skin-friction coefficient \$C_f = |\\tau_w| / (0.5 \\rho U_\\infty^2)\$ on the wing, side view (\\texttt{wallShearStress})$NOW; white: \$C_f\$ above twice the design value \$c_f\$ = \\num{$cf}.")
 $(fig wss_top "\$C_f\$ on the wing, top view: low values where the flow separates (flap trailing edge, DRS pod, endplate edges).")
 
 \\section{Pressure on the wing}
-$(fig cp_side "\$C_p\$ on the wing, side view.")
-$(fig cp_top "\$C_p\$ on the wing, top view (pressure side of the inverted wing).")
-$(fig cp_bottom "\$C_p\$ on the wing, bottom view (suction side).")
-$(fig cp_rear "\$C_p\$ on the wing seen from behind and below.")
-$(fig cp_centreline "\$-C_p\$ on the wing section \$y\$ = \\SI{$cutY}{m} against \$x/c\$ (\$c\$ = \\SI{$refLength}{m}, from the leading edge of the main plane): suction upwards, as usual in aerodynamics; mainplane and flap.")
+$(fig cp_side "${AVGC}\$C_p\$ on the wing, side view.")
+$(fig cp_top "${AVGC}\$C_p\$ on the wing, top view (pressure side of the inverted wing).")
+$(fig cp_bottom "${AVGC}\$C_p\$ on the wing, bottom view (suction side).")
+$(fig cp_rear "${AVGC}\$C_p\$ on the wing seen from behind and below.")
+$(fig cp_centreline "${AVGC}\$-C_p\$ on the wing section \$y\$ = \\SI{$cutY}{m} against \$x/c\$ (\$c\$ = \\SI{$refLength}{m}, from the leading edge of the main plane): suction upwards, as usual in aerodynamics; mainplane and flap.")
 
 \\section{Flow field}
-$(fig u_midplane "Velocity magnitude on the wing section \$y\$ = \\SI{$cutY}{m}.")
-$(fig cp_midplane "\$C_p\$ on the same section.")
-$(fig cp0_wake "Total pressure \$C_{p0}\$ in the wake, \$H/2\$ behind the trailing point, seen from behind: losses of the wake and of the endplate tip vortices.")
-$(fig streamlines "Streamlines through a grid of points just in front of the wing: stagnation, flow round the elements and into the wake.")
+$(fig u_midplane "${AVGC:-V}${AVGC:+v}elocity magnitude on the wing section \$y\$ = \\SI{$cutY}{m}.")
+$(fig cp_midplane "${AVGC}\$C_p\$ on the same section.")
+$(fig cp0_wake "${AVGC:-T}${AVGC:+t}otal pressure \$C_{p0}\$ in the wake, \$H/2\$ behind the trailing point, seen from behind: losses of the wake and of the endplate tip vortices.")
+$(fig streamlines "Streamlines${AVG:+ of the time-averaged flow} through a grid of points just in front of the wing: stagnation, flow round the elements and into the wake.")
 $(fig streamlines_top "The same streamlines seen from above.")
-$(fig streamlines_side "Side view, with a second grid of seeds in the wake: upwash of the wake and tip vortices.")
+$(fig streamlines_side "Side view, with a second grid of seeds around the endplate tips, \$H/4\$ behind the wing: upwash of the wake and tip vortices.")
 $(fig streamlines_bottom "The same streamlines seen from below.")
 
 \\section{Vortical structures}
-$(fig q_iso "Iso-surface of the Q-criterion, \$Q = Q^* (U_\\infty/H)^2\$ with \$Q^*\$ = \\num{$QStar} (\\texttt{constant/caseSettings}), coloured by \$|U|/U_\\infty\$: tip vortices of the endplates, vortices of the DRS pod and of the flap.")
-$(fig cp0_iso "Iso-surface \$C_{p,\\mathrm{tot}} = 0\$, coloured by \$|U|/U_\\infty\$: the region where the flow has lost all its free-stream total pressure (separated flow and wake).")
+$(fig q_iso "Iso-surface of the Q-criterion${AVG:+ of the time-averaged velocity}, \$Q = Q^* (U_\\infty/H)^2\$ with \$Q^*\$ = \\num{$QStar} (\\texttt{constant/caseSettings}), coloured by \$|U|/U_\\infty\$: tip vortices of the endplates, vortices of the DRS pod and of the flap.")
+$(fig cp0_iso "Iso-surface \$C_{p,\\mathrm{tot}} = 0\$${AVG:+ of the time-averaged flow}, coloured by \$|U|/U_\\infty\$: the region where the flow has lost all its free-stream total pressure (separated flow and wake).")
+$(fig vortices "Tip vortices: streamlines${AVG:+ of the time-averaged flow} seeded around the endplate tips (\\texttt{system/wakeStreamlines}), coloured by \$|U|\$, with the iso-surface of \$Q\$ (half transparent): the lines through the vortex cores spiral downstream, as those of the C-pillar vortices of an Ahmed body.")
+$(fig vortices_rear "The same seen from behind: each tip vortex as a spiral around its core; the wake of the wing goes up between them.")
 
 \\section{Wake profiles}
-$(fig profiles_u "Profiles of the stream-wise velocity \$u/U_\\infty\$ on the section \$y\$ = \\SI{$cutY}{m} behind the wing, at \$x/H\$ = 0.25, 0.5, 1, 1.5, 2 (\$x\$ from the trailing point, \$z\$ from the bottom of the wing elements).")
-$(fig profiles_w "Profiles of the vertical velocity \$w/U_\\infty\$ at the same positions: upwash of the wake of a downforce wing.")
-$(fig centreline "Wake line at mid-height of the wing: \$u/U_\\infty\$ and \$C_p\$ from the trailing point (\$x/H\$ = 0) to the end of the wake box.")
+$(fig profiles_u "Profiles of the ${AVG}stream-wise velocity \$u/U_\\infty\$ on the section \$y\$ = \\SI{$cutY}{m} behind the wing, at \$x/H\$ = 0.25, 0.5, 1, 1.5, 2 (\$x\$ from the trailing point, \$z\$ from the bottom of the wing elements).")
+$(fig profiles_w "Profiles of the ${AVG}vertical velocity \$w/U_\\infty\$ at the same positions: upwash of the wake of a downforce wing.")
+$(fig centreline "Wake line at mid-height of the wing${AVG:+ (time averages)}: \$u/U_\\infty\$ and \$C_p\$ from the trailing point (\$x/H\$ = 0) to the end of the wake box.")
 
-$([ -f $FIG/planes.tex ] && echo "\\clearpage" && echo "\\section{Flow-field planes}" && echo "\\num{${nPlanes:-16}} planes at constant distance along each principal direction (extracted by OpenFOAM in parallel, \\texttt{system/reportFunctions}), across the near box (wing and near wake): velocity magnitude, turbulent kinetic energy \$k\$, pressure and total-pressure coefficient. \$x\$ from the leading point (\$x/L\$), \$y\$ from the centre plane (\$y/W\$), \$z\$ from the bottom of the domain (\$z/H\$)." && echo "\\input{fig/planes.tex}")
+$([ -f $FIG/planes.tex ] && echo "\\clearpage" && echo "\\section{Flow-field planes}" && echo "\\num{${nPlanes:-16}} planes at constant distance along each principal direction (extracted by OpenFOAM in parallel, \\texttt{system/reportFunctions}), across the near box (wing and near wake)${AVG:+, time averages}: velocity magnitude, turbulent kinetic energy \$k\$, pressure and total-pressure coefficient. \$x\$ from the leading point (\$x/L\$), \$y\$ from the centre plane (\$y/W\$), \$z\$ from the bottom of the domain (\$z/H\$)." && echo "\\input{fig/planes.tex}")
 \\end{document}
 EOF
 } > $OUT/results.tex
 pdf
-echo "Cd = $CD (min $CDMIN, max $CDMAX), Cl = $CL, over the last $WIN iterations; D = ${FDW:-?} N, L = ${FLW:-?} N, E = ${EFF:-?}"
+echo "Cd = $CD (min $CDMIN, max $CDMAX), Cl = $CL, over $WIN rows from $FROM to $NIT; D = ${FDW:-?} N, L = ${FLW:-?} N, E = ${EFF:-?}"
 
 #------------------------------------------------- metadata and summary
 # every run self-describing (course slides "CFD simulation workflow"):
@@ -617,6 +733,9 @@ parameters:
   uInf: $uInf
   nu: $nu
   turbulenceModel: ${turbulenceModel:-}
+  solver: $SOLVER
+  deltaT: ${DT:-}             # URANS time step [s]
+  averagingFrom: ${AVGSTART:-}   # URANS: timeStart of system/fieldAverage [s]
   cdTolerance: ${cdTolerance:-none}
 environment:
   openfoam: "${OFBUILD:-unknown}"
@@ -631,7 +750,9 @@ outcome:
   status: ${STATUS:-unknown}
   iterations: $NIT
   stableFrom: $FROM
-  transientNotOver: $([ "$UNSTABLE" = 1 ] && echo yes || echo no)
+  timeSteps: $NSTEPS
+  transientNotOver: $([ "$UNSTABLE" = 1 ] || [ "$LATE" = 1 ] && echo yes || echo no)
+  mserTransientEnd: ${MSERFROM:-}   # URANS: end of the start-up transient (check)
   Cd: $CD
   CdStdError: $CDSE
   Cl: $CL
@@ -639,10 +760,13 @@ outcome:
   drag_N: ${FDW:-}          # whole wing
   downforce_N: ${FLW:-}     # whole wing, -F_z
   efficiency: ${EFF:-}      # downforce / drag
+  ClStd: $CLSD              # standard deviation of Cl in the window
+  sheddingFrequency_Hz: ${FSHED:-}   # URANS: peak of the Cl spectrum
+  strouhal: ${STSHED:-}     # f H / uInf
   finalResidualP: ${RESP:-}
   finalResidualU: ${RESU:-}
 EOY
-SUMH="case,flapAngle,uInf,mesh,cells,subdomains,cpuTime_s,iterations,status,stableFrom,Cd,CdStdError,Cl,ClStdError,drag_N,downforce_N,efficiency,finalResidualP,finalResidualU,git,inputsHash"
-SUMV="${caseTitle:-case},${ANGLE:-},$uInf,${meshSize:-},${CELLS:-0},$NPROC,${CPU:-0},$NIT,${STATUS:-unknown},$FROM,$CD,$CDSE,$CL,$CLSE,${FDW:-},${FLW:-},${EFF:-},${RESP:-},${RESU:-},$GIT,$HASH"
+SUMH="case,flapAngle,uInf,mesh,cells,subdomains,cpuTime_s,iterations,status,stableFrom,Cd,CdStdError,Cl,ClStdError,drag_N,downforce_N,efficiency,solver,timeSteps,deltaT_s,ClStd,sheddingFrequency_Hz,strouhal,finalResidualP,finalResidualU,git,inputsHash"
+SUMV="${caseTitle:-case},${ANGLE:-},$uInf,${meshSize:-},${CELLS:-0},$NPROC,${CPU:-0},$NIT,${STATUS:-unknown},$FROM,$CD,$CDSE,$CL,$CLSE,${FDW:-},${FLW:-},${EFF:-},$SOLVER,$NSTEPS,${DT:-},$CLSD,${FSHED:-},${STSHED:-},${RESP:-},${RESU:-},$GIT,$HASH"
 printf "%s\n%s\n" "$SUMH" "$SUMV" > $OUT/summary.csv
-echo "summary: flap ${ANGLE:-?} deg, ${uInf} m/s, mesh ${meshSize:-?}, ${CELLS:-?} cells, $NPROC subdomains, ${CPU:-?} s, $NIT iterations ($STATUS), Cd $CD +- $CDSE, Cl $CL, residuals p ${RESP:-?} U ${RESU:-?}"
+echo "summary: flap ${ANGLE:-?} deg, ${uInf} m/s, mesh ${meshSize:-?}, ${CELLS:-?} cells, $NPROC subdomains, ${CPU:-?} s, up to $XCOL $NIT ($STATUS), Cd $CD +- $CDSE, Cl $CL, residuals p ${RESP:-?} U ${RESU:-?}"

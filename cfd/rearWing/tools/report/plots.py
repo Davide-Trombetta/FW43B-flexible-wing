@@ -5,16 +5,19 @@
 #                                   [CdReference]
 #
 # In <dataDir> (CSV files prepared by scripts/report):
-#     coeffs.csv          iteration, Cd, Cl, ...   (postProcessing/forceCoeffs)
-#     residuals.csv       iteration, p, Ux, ...    (postProcessing/solverInfo)
+#     coeffs.csv          iteration (steady) or time (URANS), Cd, Cl, ...
+#                         (postProcessing/forceCoeffs)
+#     residuals.csv       iteration or time, p, Ux, ... (postProcessing/solverInfo)
 #     cp_section.csv      xc = x/c, minusCp = -Cp on the wing section
 #                         y = cutY (from tools/report/images.py)
 #     inlet.csv           iteration, CpInlet       (postProcessing/inletPressure)
 #     profile1..5.csv     zH, uU, wU, Cp0 on the vertical wake lines
 #     centreline.csv      xH, uU, Cp on the wake line (profiles)
+#     spectrum.csv        f, St, ampCd, ampCl (URANS, tools/report/spectrum.py)
 #
 # Output (PNG) in <figDir>: residuals, coeffs, cp_centreline, inlet,
-#     profiles_u, profiles_w, centreline
+#     profiles_u, profiles_w, centreline; URANS also coeffs_zoom (the last
+#     quarter of the averaging window) and spectrum
 # (the probe charts of the Ahmed-body case have been removed)
 # (a chart whose CSV file is missing is skipped)
 #
@@ -119,9 +122,14 @@ def positiveCopy(name):
     return out, lo, hi
 
 
+# x axis: iterations (steady RANS) or physical time (URANS): the name of the
+# first column of coeffs.csv, written by scripts/report
+URANS = columns('coeffs.csv')[0][0] == 'time'
+XTITLE = 'Time [s]' if URANS else 'Iteration'
+
 head, _ = columns('residuals.csv')
 name, lo, hi = positiveCopy('residuals.csv')
-v = chart('Iteration', 'Initial residual', log=True)
+v = chart(XTITLE, 'Initial residual', log=True)
 if lo is not None:
     v.LeftAxisUseCustomRange = 1
     v.LeftAxisRangeMinimum = 10 ** math.floor(math.log10(lo))
@@ -137,23 +145,42 @@ save(v, 'residuals')
 head, c = columns('coeffs.csv')
 it = head[0]
 first = c[it][0] + 0.1 * (max(c[it]) - c[it][0])
-shown = [y for name in ('Cd', 'Cl') for x, y in zip(c[it], c[name])
-         if x >= first] + ([cdRef] if cdRef is not None else [])
-lo, hi = min(shown), max(shown)
-pad = 0.1 * (hi - lo or abs(hi) or 1.0)
-v = chart('Iteration', 'Coefficient')
-v.BottomAxisUseCustomRange = 1
-v.BottomAxisRangeMinimum, v.BottomAxisRangeMaximum = first, max(c[it])
-v.LeftAxisUseCustomRange = 1
-v.LeftAxisRangeMinimum, v.LeftAxisRangeMaximum = lo - pad, hi + pad
-series(v, 'coeffs.csv', it, ['Cd', 'CdMean'], ['Cd', 'Cd mean'],
-       colour=colours[0], dashed=('CdMean',))
-series(v, 'coeffs.csv', it, ['Cl', 'ClMean'], ['Cl', 'Cl mean'],
-       colour=colours[1], dashed=('ClMean',))
-if cdRef is not None:
-    series(v, 'coeffs.csv', it, ['CdReference'], ['Cd experimental'],
-           colour=[0, 0, 0], dashed=('CdReference',))
-save(v, 'coeffs')
+
+
+def coeffChart(x0, x1, name):
+    """Cd and Cl with their means between x0 and x1; y range from the values
+    shown, with a margin of a tenth of their span"""
+    shown = [y for n in ('Cd', 'Cl') for x, y in zip(c[it], c[n])
+             if x0 <= x <= x1] + ([cdRef] if cdRef is not None else [])
+    lo, hi = min(shown), max(shown)
+    pad = 0.1 * (hi - lo or abs(hi) or 1.0)
+    v = chart(XTITLE, 'Coefficient')
+    v.BottomAxisUseCustomRange = 1
+    v.BottomAxisRangeMinimum, v.BottomAxisRangeMaximum = x0, x1
+    v.LeftAxisUseCustomRange = 1
+    v.LeftAxisRangeMinimum, v.LeftAxisRangeMaximum = lo - pad, hi + pad
+    series(v, 'coeffs.csv', it, ['Cd', 'CdMean'], ['Cd', 'Cd mean'],
+           colour=colours[0], dashed=('CdMean',))
+    series(v, 'coeffs.csv', it, ['Cl', 'ClMean'], ['Cl', 'Cl mean'],
+           colour=colours[1], dashed=('ClMean',))
+    if cdRef is not None:
+        series(v, 'coeffs.csv', it, ['CdReference'], ['Cd experimental'],
+               colour=[0, 0, 0], dashed=('CdReference',))
+    save(v, name)
+
+
+coeffChart(first, max(c[it]), 'coeffs')
+# URANS: the last quarter of the averaging window, where the single
+# shedding cycles can be seen
+if URANS:
+    end = max(c[it])
+    coeffChart(end - 0.25 * (end - start), end, 'coeffs_zoom')
+
+# URANS: amplitude spectrum of Cd and Cl in the averaging window
+if URANS and os.path.exists(os.path.join(dataDir, 'spectrum.csv')):
+    v = chart('Frequency [Hz]', 'Amplitude')
+    series(v, 'spectrum.csv', 'f', ['ampCd', 'ampCl'], ['Cd', 'Cl'])
+    save(v, 'spectrum')
 
 # ------------------------------------- Cp on the wing section
 # mainplane and flap, suction and pressure sides: one set of points (the
@@ -174,7 +201,7 @@ def history(csvName, yTitle, ys, labels, name):
     if not os.path.exists(os.path.join(dataDir, csvName)):
         return
     h, d = columns(csvName)
-    v = chart('Iteration', yTitle)
+    v = chart(XTITLE, yTitle)
     v.BottomAxisUseCustomRange = 1
     v.BottomAxisRangeMinimum, v.BottomAxisRangeMaximum = first, max(d[h[0]])
     # vertical range from the iterations shown only: the first ones (the
