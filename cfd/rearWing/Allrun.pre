@@ -17,7 +17,7 @@ usage () {
 
 Usage: ${0##*/} [OPTIONS]
 options:
-  -a | -angle <deg>      flap angle: -4, -2, 0, +2, +4; copies
+  -a | -angle <deg>      flap angle: -12, -10, -8, -4, -2, 0, +2, +4; copies
                          \$GEOMETRY_DIR/FW43B_rearWing_flap_<deg>deg.stl
                          (default GEOMETRY_DIR: ../../geometry, the folder of
                          the repository) to constant/triSurface/rearWing.stl.

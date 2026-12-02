@@ -12,7 +12,7 @@
 #      taken if the steady case has no kOmegaSSTCoeffs), checked before the run
 #
 #  Variables (qsub -v):
-#    ANGLE  flap angle -4, -2, 0, +2, +4          (required)
+#    ANGLE  flap angle -12, -10, -8, -4, -2, 0, +2, +4          (required)
 #    SPEED  44 or 86 m/s                          (required)
 #    A1     k-omega SST a1                        (default 0.35, from the validation)
 #    MESH   XS, S, M or L                         (default S)
@@ -36,7 +36,7 @@ set -eo pipefail
 
 ANGLE="${ANGLE:?Specificare ANGLE}"
 SPEED="${SPEED:?Specificare SPEED}"
-case "$ANGLE" in -4|-2|0|+2|+4) ;; *) echo "Angolo non valido: $ANGLE"; exit 1 ;; esac
+case "$ANGLE" in -12|-10|-8|-4|-2|0|+2|+4) ;; *) echo "Angolo non valido: $ANGLE"; exit 1 ;; esac
 case "$SPEED" in 44|86) ;; *) echo "Velocita non valida: $SPEED"; exit 1 ;; esac
 A1="${A1:-0.35}"
 MESH="${MESH:-S}"
