@@ -76,9 +76,9 @@ do
       angle=$2
       shift 2
       case "$angle" in
-          -4|-2|0|+2|+4) ;;
+          -12|-10|-8|-4|-2|0|+2|+4) ;;
           2|4) angle=+$angle ;;
-          *)  usage "Invalid argument '$angle' to -a|-angle <-4|-2|0|+2|+4>." ;;
+          *)  usage "Invalid argument '$angle' to -a|-angle <-12|-10|-8|-4|-2|0|+2|+4>." ;;
       esac
       ;;
    -c | -cores)
