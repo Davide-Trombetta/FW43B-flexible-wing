@@ -1,6 +1,6 @@
 # Structural models (Ansys Mechanical APDL)
 
-One folder per flap angle, `flap_<angle>deg/ansys/` (−4, −2, 0, +2, +4):
+One folder per flap angle, `flap_<angle>deg/ansys/` (−12, −8, −4, −2, 0, +2, +4):
 
 | File | Content |
 |---|---|
@@ -90,3 +90,14 @@ deflections are realistic and, if needed, add 0° plies.
 The flap of each angle is rotated rigidly about the hinge (see `geometry/README.md`); the endplate, DRS link and pod
 nodes near the flap follow smoothly within 40 mm, the main plane, swan necks and pylons are unchanged. Element quality
 is the same as at 0°, and the flap nodes lie on the STL surface of the same angle (mean distance 0.08 mm).
+
+**−8° and −12°** (added later, same files, same node and element numbering as the other angles): built from the 0°
+mesh. The flap nodes are rotated rigidly about the hinge (x = 4.0235 m, z = 0.9270 m); the other nodes follow with
+the weight
+    w = s(d_f) · d_x / (d_x + d_f),   s(d) = (1 + cos(π d / 80 mm)) / 2 for d < 80 mm, 0 beyond,
+(d_f: distance from the flap, d_x: distance from the fixed nodes), i.e. P' = P + w (R(θ) P − P). Fixed: swan necks,
+pylons and the main plane farther than 20 mm from the junctions of the flap with pod, DRS link and endplates (the
+main plane at the slot does not move). The mid-side nodes are put back at the middle of their edges. The transition
+is twice as long as at ±4° (80 instead of 40 mm), so that the larger rotation does not distort the elements: no element
+is turned over, the smallest area ratio to 0° is 0.56 (0.56 also at −4°), the smallest corner angle is unchanged
+(0.76°). Flap and pod nodes lie on the STL surfaces of the same angle as for the other angles (pod: mean 0.13 mm).

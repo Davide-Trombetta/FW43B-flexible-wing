@@ -7,7 +7,7 @@
 !   materials_laminate_apdl.inp
 !   loads_pressure_apdl.inp         from the repository root:
 !     python3 fsi/map_pressure.py structure/flap_0deg/ansys/rw_shell_medium_apdl.inp <vtk files> \
-!             -o structure/flap_0deg/ansys/loads_pressure_apdl.inp
+!             --apdl structure/flap_0deg/ansys/loads_pressure_apdl.inp
 ! Load step 1: self weight only (check: vertical reaction = weight, about 61.5 N).
 ! Load step 2: aerodynamic pressure only (check: reactions = - force printed by map_pressure.py).
 ! Output: reactions in the .out file / output window, wing_disp.csv (step 2) for the CFD mesh morphing.
