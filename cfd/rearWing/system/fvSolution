@@ -37,6 +37,15 @@ solvers
         tolerance        1e-8;
         relTol           0.1;
     }
+
+    "cellDisplacement.*"            // mesh motion of Allrun.morph (moveDynamicMesh):
+    {                               // Laplace equation of the displacement
+        solver           GAMG;
+        smoother         GaussSeidel;
+        tolerance        1e-8;
+        relTol           0;
+        maxIter          1000;
+    }
 }
 
 potentialFlow

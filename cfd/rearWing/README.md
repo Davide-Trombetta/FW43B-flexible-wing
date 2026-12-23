@@ -26,6 +26,7 @@ same structure and scripts, ported to the ESI syntax and adapted to the wing.
 cfd/rearWing/
 ├── Allrun.pre              mesh: STL of the angle → design scripts → blockMesh → snappyHexMesh → checks → mesh report
 ├── Allrun                  run: potentialFoam → simpleFoam → convergence stop → checks → results report
+├── Allrun.morph            deformed wing: (Allrun.pre if no mesh) → wall displacement of Ansys → moveDynamicMesh → near-wall correction → checkMesh
 ├── Allclean                removes everything that is generated (mesh, results, logs, reports)
 ├── 0.orig/                 initial and boundary conditions (U, p, k, omega, epsilon, nut; Phi for potentialFoam)
 ├── constant/
@@ -114,6 +115,48 @@ cp -r cfd/rearWing $FOAM_RUN/rw_0deg_S
 cd $FOAM_RUN/rw_0deg_S
 GEOMETRY_DIR=/path/to/FW43B-flexible-wing/geometry ./Allrun.pre -angle 0
 ```
+
+### Deformed wing (one-way FSI)
+
+```bash
+./Allrun.morph -angle 0 -mesh S -cores 8 \
+    -disp ../../structure/flap_0deg/ansys/U86/wing_disp.csv \
+    -fem  ../../structure/flap_0deg/ansys/rw_shell_medium_apdl.inp
+./Allrun -speed 86
+```
+
+`Allrun.morph` imposes the displacements computed by Ansys (`wing_disp.csv` of
+`run_wing_apdl.inp`) on the wing walls and moves the volume mesh once; `Allrun`
+then solves the flow on the fixed, deformed mesh as for the rigid wing. If there
+is no mesh in `processor*/`, it first runs `./Allrun.pre` with the same
+`-angle -mesh -cores`: a deformed case can start from an empty copy of
+`cfd/rearWing`. With the same STL, mesh size and number of cores the mesh before
+the deformation is the same as the one of the rigid run.
+
+1. mesh converted to ASCII (`foamFormatConvert`, `writeFormat ascii` for the
+   time of the morphing);
+2. `tools/pointDisplacement.py` (plain Python, no numpy: it runs on the
+   cluster): every wall point is projected on the closest triangle of the
+   shell (`rw_shell_*_apdl.inp`, SHELL281 split through the mid-side nodes) and
+   gets its interpolated displacement; `rearWing_mount` (the support, not in
+   the shell model) does not move. Writes `processor*/0/pointDisplacement` and
+   `constant/dynamicMeshDict` (`displacementLaplacian`, quadratic
+   inverse-distance diffusivity from the wing patches);
+3. `moveDynamicMesh` (one step, `-noFunctionObjects`);
+4. near-wall correction (`pointDisplacement.py -correct`): the points closer
+   than 30 mm to the wing move with the shell, blended with the Laplace
+   solution (cosine weight). The Laplace solution is not rigid near the thin
+   trailing edges: in a test with displacements up to 18 mm it moved the cells
+   just above the flap trailing edge 3–4 mm more than the edge and inverted 295
+   cells; with the correction the deformed mesh had the same quality as the
+   rigid one (non-orthogonality 64.35° against 64.34°, skewness 3.40 against 3.42);
+5. `checkMesh` of the moved mesh (stops on errors; prints non-orthogonality and
+   skewness of the rigid and of the deformed mesh);
+6. the moved points replace `processor*/constant/polyMesh/points`, the mesh is
+   converted back to binary, and `constant/deformed` records the input files.
+
+Logs: `logs/log.pointDisplacement`, `log.moveDynamicMesh`,
+`log.pointDisplacement.correct`, `log.checkMesh.morph`.
 
 Follow the solver with `tail -f log.simpleFoam`, the convergence with
 `tail -f log.convergence` (both moved to `logs/` at the end).

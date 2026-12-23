@@ -1,0 +1,4 @@
+alpha_quoted_deg,alpha_true_deg,CL,CD,state,source_CL,source_CD
+1,3.45,0.69,0.028,attached,"Fig. 20a (transition fixed), read","Fig. 20b (transition fixed), read at CL = 0.69"
+11,13.45,1.18,0.128,"past CLmax (1.22 at 9 deg), trailing-edge separation","Fig. 20a, read","Fig. 20b, read"
+13,15.45,1.17,0.166,"past CLmax, separated","Fig. 20a, read","Fig. 20b, read"

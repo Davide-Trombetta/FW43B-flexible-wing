@@ -1,0 +1,195 @@
+#!/bin/sh
+#------------------------------------------------------------------------------
+#  Allrun.morph -- mesh of the DEFORMED wing (one-way FSI, step 4 of the README)
+#
+#  The wall displacement computed by Ansys (wing_disp.csv) is imposed on the
+#  wing patches of the mesh of Allrun.pre, and the volume mesh is moved once
+#  (moveDynamicMesh, displacementLaplacian with a quadratic inverse-distance
+#  diffusivity). The flow is then solved on this fixed, deformed mesh with
+#  ./Allrun, exactly as for the rigid wing.
+#
+#  If there is no mesh yet, it is generated first with ./Allrun.pre (same
+#  options): the deformed case can start from an empty copy of cfd/rearWing.
+#  With the same STL, mesh size and number of cores the mesh is the same as
+#  the one of the rigid run, so rigid and deformed runs differ only in the
+#  deformation.
+#------------------------------------------------------------------------------
+
+usage () {
+    exec 1>&2
+    while [ "$#" -ge 1 ]; do echo "$1"; shift; done
+    cat <<USAGE
+
+Usage: ${0##*/} -disp <wing_disp.csv> -fem <rw_shell_*_apdl.inp> [OPTIONS]
+options:
+  -d | -disp <file>      displacements of Ansys (run_wing_apdl.inp, load step 2):
+                         X, Y, Z, UX, UY, UZ of every node [m]          (required)
+  -f | -fem <file>       shell mesh of the same Ansys model, e.g.
+                         structure/flap_<deg>deg/ansys/rw_shell_medium_apdl.inp
+                                                                        (required)
+  -a | -angle <deg>      flap angle; with no mesh, passed to Allrun.pre; with a
+                         mesh, checked against constant/triSurface/flapAngle
+  -m | -mesh <S|M|L>     mesh size, for Allrun.pre (default S)
+  -c | -cores <nCores>   number of cores, for Allrun.pre (default 8)
+  -far <m>               wall points farther than this from the shell do not
+                         move (default 0.02; rearWing_mount never moves)
+  -blend <m>             near-wall correction after moveDynamicMesh: points
+                         closer than this to the wall move with the wall
+                         (default 0.03, see tools/pointDisplacement.py)
+  -h | -help             help
+
+Steps: Allrun.pre if there is no mesh; mesh to ASCII; tools/pointDisplacement.py
+(processor*/0/pointDisplacement, constant/dynamicMeshDict); moveDynamicMesh (one
+step); near-wall correction (tools/pointDisplacement.py -correct); checkMesh of
+the moved mesh; moved points into constant/polyMesh; mesh back to binary;
+marker constant/deformed. Then: ./Allrun -speed <U>.
+USAGE
+    exit 1
+}
+
+# absolute path of a file given relative to the folder of the caller
+absPath () {
+    case "$1" in
+        /*) echo "$1" ;;
+        *)  echo "$PWD/$1" ;;
+    esac
+}
+
+#- options (before cd: the file paths are relative to the caller's folder)
+disp=""; fem=""; angle=""; mesh=S; nCores=8; far=0.02; blend=0.03
+while [ "$#" -gt 0 ]
+do
+    case "$1" in
+    -d | -disp)  [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
+                 disp=$(absPath "$2"); shift 2 ;;
+    -f | -fem)   [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
+                 fem=$(absPath "$2"); shift 2 ;;
+    -a | -angle) [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
+                 angle=$2; shift 2
+                 case "$angle" in 2|4) angle=+$angle ;; esac ;;
+    -m | -mesh)  [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
+                 mesh=$2; shift 2 ;;
+    -c | -cores) [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
+                 nCores=$2; shift 2 ;;
+    -far)        [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
+                 far=$2; shift 2 ;;
+    -blend)      [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
+                 blend=$2; shift 2 ;;
+    -h | -help)  usage ;;
+    *)           usage "Invalid option '$1'" ;;
+    esac
+done
+[ -n "$disp" ] || usage "missing -disp <wing_disp.csv>"
+[ -n "$fem" ]  || usage "missing -fem <rw_shell_*_apdl.inp>"
+[ -f "$disp" ] || { echo "file not found: $disp"; exit 1; }
+[ -f "$fem" ]  || { echo "file not found: $fem"; exit 1; }
+
+cd "${0%/*}" || exit 1    # run from this directory
+. "$WM_PROJECT_DIR/bin/tools/RunFunctions"
+
+#- logs in the case folder while running, moved into logs/ at the end, as in
+#  Allrun.pre; system/controlDict is restored also on an error or Ctrl+C
+moveLogs () { mkdir -p logs && mv log.* logs/ 2> /dev/null; }
+restore () {
+    [ -f system/controlDict.morph ] && mv system/controlDict.morph system/controlDict
+    rm -f constant/dynamicMeshDict
+    moveLogs
+}
+trap restore EXIT
+trap 'exit 1' INT TERM
+
+setKeyword () {
+    sed -i "s|^\([[:space:]]*$1[[:space:]]\{1,\}\)[^;]*;|\1$2;|" "$3"
+}
+
+[ -f constant/deformed ] && {
+    echo "the mesh is already deformed (constant/deformed):"; cat constant/deformed
+    echo "start from a new copy of cfd/rearWing"; exit 1; }
+
+#- 1. the mesh of Allrun.pre: generated here if missing
+if [ ! -f processor0/constant/polyMesh/faces ]; then
+    [ -n "$angle" ] || usage "no mesh in processor*/: give -angle (and -mesh, -cores) to generate it"
+    echo "no mesh: ./Allrun.pre -angle $angle -mesh $mesh -cores $nCores"
+    ./Allrun.pre -angle "$angle" -mesh "$mesh" -cores "$nCores" || exit 1
+else
+    meshAngle=$(cat constant/triSurface/flapAngle 2> /dev/null)
+    if [ -n "$angle" ] && [ -n "$meshAngle" ] && [ "$angle" != "$meshAngle" ]; then
+        echo "the mesh is of flap angle $meshAngle, not $angle"; exit 1
+    fi
+    if ls -d processor0/[1-9]* processor0/0.[0-9]* > /dev/null 2>&1; then
+        echo "processor0 has results (time folders): morph a mesh without a flow solution"
+        echo "(a new copy of cfd/rearWing, or ./Allrun.pre)"; exit 1
+    fi
+    echo "mesh of flap angle ${meshAngle:-?} found: morphing it"
+fi
+echo "displacements: $disp"
+echo "shell mesh:    $fem"
+
+#- 2. mesh in ASCII for tools/pointDisplacement.py (plain Python)
+cp system/controlDict system/controlDict.morph
+setKeyword writeFormat ascii system/controlDict
+setKeyword writePrecision 12 system/controlDict
+runParallel -s ascii foamFormatConvert -constant
+grep -q "^End" log.foamFormatConvert.ascii ||
+    { echo "foamFormatConvert failed: see logs/log.foamFormatConvert.ascii"; exit 1; }
+
+#- 3. wall displacement and dynamicMeshDict
+python3 tools/pointDisplacement.py -disp "$disp" -fem "$fem" -far "$far" \
+    > log.pointDisplacement 2>&1 || { cat log.pointDisplacement; exit 1; }
+cat log.pointDisplacement
+
+#- 4. one step of mesh motion: time 0 -> 1 (moved points in processor*/1/polyMesh)
+setKeyword endTime 1 system/controlDict
+setKeyword deltaT 1 system/controlDict
+setKeyword writeInterval 1 system/controlDict
+setKeyword startFrom startTime system/controlDict
+setKeyword startTime 0 system/controlDict
+runParallel moveDynamicMesh -noFunctionObjects
+[ -f processor0/1/polyMesh/points ] ||
+    { echo "moveDynamicMesh did not write processor*/1/polyMesh/points: see logs/log.moveDynamicMesh"; exit 1; }
+
+#- 4b. near-wall correction: the points near the wall move with it (the
+#  Laplace solution is not rigid near the thin trailing edges)
+python3 tools/pointDisplacement.py -disp "$disp" -fem "$fem" -far "$far" -correct -blend "$blend" \
+    > log.pointDisplacement.correct 2>&1 || { cat log.pointDisplacement.correct; exit 1; }
+cat log.pointDisplacement.correct
+
+#- 5. quality of the moved mesh
+runParallel -s morph checkMesh -time 1
+metric () { grep -m1 "$1" "$2" 2> /dev/null | grep -oE "$3[^0-9]*[0-9.eE+-]+" | grep -oE "[0-9.eE+-]+$"; }
+rigidLog=logs/log.checkMesh
+echo
+echo "                      rigid mesh    deformed mesh"
+printf "max non-orthogonality %10s    %10s\n" \
+    "$(metric 'non-orthogonality Max' $rigidLog 'Max:')" "$(metric 'non-orthogonality Max' log.checkMesh.morph 'Max:')"
+printf "max skewness          %10s    %10s\n" \
+    "$(metric 'Max skewness' $rigidLog 'skewness =')" "$(metric 'Max skewness' log.checkMesh.morph 'skewness =')"
+echo
+if ! grep -q "Mesh OK" log.checkMesh.morph; then
+    echo "checkMesh of the moved mesh failed: see logs/log.checkMesh.morph"
+    grep -E "\*\*\*|Failed" log.checkMesh.morph | head -5
+    exit 1
+fi
+
+#- 6. the moved points become the mesh; time 1 and the motion fields removed
+for d in processor*
+do
+    mv $d/1/polyMesh/points $d/constant/polyMesh/points
+    rm -rf $d/1 $d/0/pointDisplacement
+done
+
+#- 7. controlDict as before, mesh back to binary
+mv system/controlDict.morph system/controlDict
+runParallel -s binary foamFormatConvert -constant
+grep -q "^End" log.foamFormatConvert.binary ||
+    { echo "foamFormatConvert failed: see logs/log.foamFormatConvert.binary"; exit 1; }
+
+#- 8. marker: the reports and pack_rigid.sh see that the mesh is deformed
+{
+    echo "deformed mesh (Allrun.morph, $(date '+%Y-%m-%d %H:%M'))"
+    echo "displacements: $disp"
+    echo "shell mesh:    $fem"
+    grep -E "^max displacement|farther than" logs/log.pointDisplacement 2> /dev/null ||
+        grep -E "^max displacement|farther than" log.pointDisplacement
+} > constant/deformed
+echo "deformed mesh ready: ./Allrun -speed <U>"
