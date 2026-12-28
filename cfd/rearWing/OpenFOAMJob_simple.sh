@@ -22,7 +22,7 @@
 #    DISP   wing_disp.csv of Ansys for this angle and speed: deformed wing
 #           (absolute path, or relative to the repository)   (default: rigid)
 #    FEM    shell mesh of the same Ansys model     (default
-#           structure/flap_<ANGLE>deg/ansys/rw_shell_medium_apdl.inp)
+#           rw_shell_medium_apdl.inp in the folder of DISP)
 #
 #  Usage (from the folder of this script):
 #     qsub -N S86_f0 -v ANGLE=0,SPEED=86 OpenFOAMJob_simple.sh
@@ -62,7 +62,7 @@ KIND=rigid
 if [ -n "${DISP:-}" ]; then
     KIND=deformed
     case "$DISP" in /*) ;; *) DISP="$REPO/$DISP" ;; esac
-    FEM="${FEM:-structure/flap_${ANGLE}deg/ansys/rw_shell_medium_apdl.inp}"
+    FEM="${FEM:-$(dirname "$DISP")/rw_shell_medium_apdl.inp}"
     case "$FEM" in /*) ;; *) FEM="$REPO/$FEM" ;; esac
     [ -f "$DISP" ] || { echo "File degli spostamenti non trovato: $DISP"; exit 1; }
     [ -f "$FEM" ] || { echo "Mesh FEM non trovata: $FEM"; exit 1; }
