@@ -4,7 +4,7 @@
 ! Files needed in the same folder: materials_laminate_apdl.inp, rw_shell_medium_apdl.inp
 ! Expected: total vertical reaction FZ = about 61.5 N (mass about 6.27 kg), FX and FY about 0.
 ! ======================================================================================
-/TITLE,FW43B(AR) rear wing - flap +2 deg - self weight test
+/TITLE,FW43B(AR) rear wing - flap +8 deg - self weight test
 /PREP7
 /INPUT,materials_laminate_apdl,inp
 /INPUT,rw_shell_medium_apdl,inp
