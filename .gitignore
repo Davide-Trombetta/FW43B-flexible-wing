@@ -19,6 +19,7 @@ cfd/**/0.[0-9]*/
 *.full
 *.db
 *.dbb
+*.dmp
 *.esav
 *.emat
 *.mntr
@@ -86,9 +87,6 @@ Thumbs.db
 desktop.ini
 *.tmp
 ~$*
-
-# structural displacement tables (results)
-wing_disp*.csv
 
 # ---------- Other ----------
 **circuits/
