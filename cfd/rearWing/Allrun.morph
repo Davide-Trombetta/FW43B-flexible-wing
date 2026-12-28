@@ -36,6 +36,11 @@ options:
   -blend <m>             near-wall correction after moveDynamicMesh: points
                          closer than this to the wall move with the wall
                          (default 0.03, see tools/pointDisplacement.py)
+  -noCorrect             diagnosis only: no near-wall correction, checkMesh of
+                         the Laplace solution alone (the mesh is not saved)
+  -maxSkew <s>           accept the moved mesh if its only failed check is the
+                         skewness, with max skewness <= s on at most 20 faces
+                         (default 4: the limit of checkMesh, any failure stops)
   -h | -help             help
 
 Steps: Allrun.pre if there is no mesh; mesh to ASCII; tools/pointDisplacement.py
@@ -56,7 +61,7 @@ absPath () {
 }
 
 #- options (before cd: the file paths are relative to the caller's folder)
-disp=""; fem=""; angle=""; mesh=S; nCores=8; far=0.02; blend=0.03
+disp=""; fem=""; angle=""; mesh=S; nCores=8; far=0.02; blend=0.03; maxSkew=4; noCorrect=no
 while [ "$#" -gt 0 ]
 do
     case "$1" in
@@ -75,6 +80,9 @@ do
                  far=$2; shift 2 ;;
     -blend)      [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
                  blend=$2; shift 2 ;;
+    -maxSkew)    [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
+                 maxSkew=$2; shift 2 ;;
+    -noCorrect)  noCorrect=yes; shift ;;
     -h | -help)  usage ;;
     *)           usage "Invalid option '$1'" ;;
     esac
@@ -134,7 +142,7 @@ grep -q "^End" log.foamFormatConvert.ascii ||
     { echo "foamFormatConvert failed: see logs/log.foamFormatConvert.ascii"; exit 1; }
 
 #- 3. wall displacement and dynamicMeshDict
-python3 tools/pointDisplacement.py -disp "$disp" -fem "$fem" -far "$far" \
+python3 tools/pointDisplacement.py -disp "$disp" -fem "$fem" -far "$far" -blend "$blend" \
     > log.pointDisplacement 2>&1 || { cat log.pointDisplacement; exit 1; }
 cat log.pointDisplacement
 
@@ -150,9 +158,13 @@ runParallel moveDynamicMesh -noFunctionObjects
 
 #- 4b. near-wall correction: the points near the wall move with it (the
 #  Laplace solution is not rigid near the thin trailing edges)
+if [ "$noCorrect" = yes ]; then
+    echo "-noCorrect: near-wall correction skipped (diagnosis)"
+else
 python3 tools/pointDisplacement.py -disp "$disp" -fem "$fem" -far "$far" -correct -blend "$blend" \
     > log.pointDisplacement.correct 2>&1 || { cat log.pointDisplacement.correct; exit 1; }
 cat log.pointDisplacement.correct
+fi
 
 #- 5. quality of the moved mesh
 runParallel -s morph checkMesh -time 1
@@ -165,10 +177,30 @@ printf "max non-orthogonality %10s    %10s\n" \
 printf "max skewness          %10s    %10s\n" \
     "$(metric 'Max skewness' $rigidLog 'skewness =')" "$(metric 'Max skewness' log.checkMesh.morph 'skewness =')"
 echo
+if [ "$noCorrect" = yes ]; then
+    grep -E "\*\*\*|Mesh OK|Failed" log.checkMesh.morph | head -8
+    echo "-noCorrect: diagnosis only, the mesh is not saved (processor*/1 kept for badMesh.py)"
+    exit 0
+fi
+skewNote=""
 if ! grep -q "Mesh OK" log.checkMesh.morph; then
-    echo "checkMesh of the moved mesh failed: see logs/log.checkMesh.morph"
-    grep -E "\*\*\*|Failed" log.checkMesh.morph | head -5
-    exit 1
+    # accepted only if the one failed check is the skewness, within -maxSkew,
+    # on a few faces (e.g. a face at a free corner of an endplate)
+    nFail=$(grep -m1 -oE "Failed [0-9]+ mesh check" log.checkMesh.morph | grep -oE "[0-9]+")
+    skew=$(metric 'Max skewness' log.checkMesh.morph 'skewness =')
+    nSkew=$(grep -m1 -oE "[0-9]+ highly skew faces" log.checkMesh.morph | grep -oE "^[0-9]+")
+    other=$(grep -E "^ *\*\*\*" log.checkMesh.morph | grep -vc "skew")
+    if [ "$nFail" = 1 ] && [ "$other" = 0 ] && [ -n "$skew" ] && [ "${nSkew:-999}" -le 20 ] &&
+       awk -v s="$skew" -v m="$maxSkew" 'BEGIN { exit !(s <= m) }'; then
+        skewNote="accepted: max skewness $skew on $nSkew faces (-maxSkew $maxSkew), the only failed check"
+        echo "WARNING: $skewNote"
+    else
+        echo "checkMesh of the moved mesh failed: see logs/log.checkMesh.morph"
+        grep -E "\*\*\*|Failed" log.checkMesh.morph | head -5
+        [ "$nFail" = 1 ] && [ "$other" = 0 ] &&
+            echo "(only the skewness: max $skew on ${nSkew:-?} faces; -maxSkew $maxSkew)"
+        exit 1
+    fi
 fi
 
 #- 6. the moved points become the mesh; time 1 and the motion fields removed
@@ -191,5 +223,7 @@ grep -q "^End" log.foamFormatConvert.binary ||
     echo "shell mesh:    $fem"
     grep -E "^max displacement|farther than" logs/log.pointDisplacement 2> /dev/null ||
         grep -E "^max displacement|farther than" log.pointDisplacement
+    echo "blend $blend m, far $far m"
+    [ -n "$skewNote" ] && echo "checkMesh: $skewNote"
 } > constant/deformed
 echo "deformed mesh ready: ./Allrun -speed <U>"

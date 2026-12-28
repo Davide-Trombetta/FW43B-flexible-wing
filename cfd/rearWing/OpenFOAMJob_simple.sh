@@ -99,7 +99,7 @@ echo "Solutore: $(foamDictionary system/controlDict -entry application -value)"
 if [ "$KIND" = deformed ]; then
     echo "Spostamenti: $DISP"
     echo "Mesh FEM:    $FEM"
-    ./Allrun.morph -angle "$ANGLE" -mesh "$MESH" -cores "$NSLOTS" -disp "$DISP" -fem "$FEM"
+    ./Allrun.morph -angle "$ANGLE" -mesh "$MESH" -cores "$NSLOTS" -disp "$DISP" -fem "$FEM" ${MAXSKEW:+-maxSkew $MAXSKEW}
 else
     ./Allrun.pre -angle "$ANGLE" -mesh "$MESH" -cores "$NSLOTS"
 fi

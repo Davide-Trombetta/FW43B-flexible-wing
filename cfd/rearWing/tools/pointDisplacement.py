@@ -32,6 +32,13 @@ Method
   The patches of -fixed (default rearWing_mount: the mount block, which the
   shell model does not have, is the support) do not move, and so do the wall
   points farther than -far (default 20 mm) from the shell.
+  Walls (default): the displacement of the wall points is u_shell below (the
+  field of the near-wall correction), not the closest triangle alone: in the
+  corners between two parts (flap and endplate) the closest triangle can be of
+  one part for a wall point and the layer points above it get the mean of both,
+  and the thin layer cells of the corner were inverted (-8 deg, mesh M). On a
+  single part u_shell is the closest triangle of that part. -wallProject: the
+  closest triangle (the old method).
 Near-wall correction (-correct, after moveDynamicMesh)
   The Laplace equation of moveDynamicMesh moves the cells near the wall almost
   rigidly, but not exactly: with displacements of 10-20 mm the thin layer cells
@@ -460,6 +467,32 @@ def fixed_points(roots, shell, far, fixed_patches):
     return grid
 
 
+def wall_keys(roots):
+    """Coordinates (rounded to 1e-9 m) of the wing wall points of all the
+    processors. A point on a processor boundary can be a wall point on one
+    processor only (the wall face is on the other side): it must keep the wall
+    displacement on both, or the two copies of the point differ and the
+    processor faces no longer match."""
+    keys = set()
+    for root in roots:
+        mesh = os.path.join(root, 'constant', 'polyMesh')
+        wp = wing(read_boundary(os.path.join(mesh, 'boundary')))
+        needed = set()
+        for _, _, nf, sf in wp:
+            needed.update(range(sf, sf + nf))
+        if not needed:
+            continue
+        faces = read_faces(os.path.join(mesh, 'faces'), needed)
+        pts = read_points(os.path.join(mesh, 'points'))
+        for v in set(v for f in faces.values() for v in f):
+            keys.add(point_key(pts[v]))
+    return keys
+
+
+def point_key(x):
+    return (round(x[0] * 1e9), round(x[1] * 1e9), round(x[2] * 1e9))
+
+
 def correct(root, shell, far, blend, moved_time='1'):
     """Near-wall correction of the points moved by moveDynamicMesh (see above)."""
     mesh = os.path.join(root, 'constant', 'polyMesh')
@@ -484,6 +517,8 @@ def correct(root, shell, far, blend, moved_time='1'):
         p = p0[v]
         us, d = shell.blended(p, blend, fixed)
         if us is None or d >= blend:
+            continue
+        if point_key(p) in WALLKEYS:    # wall point of another processor
             continue
         f = 0.5 * (1.0 + math.cos(math.pi * d / blend))
         q = p1[v]
@@ -515,6 +550,7 @@ def write_dynamic_mesh_dict(path, names):
 # ---------------------------------------------------------------- main
 SHELL = None
 FIXED = {}
+WALLKEYS = set()
 
 
 def _correct_job(job):
@@ -534,7 +570,11 @@ def main():
     ap.add_argument('-correct', action='store_true',
                     help='near-wall correction of processor*/1/polyMesh/points (after moveDynamicMesh)')
     ap.add_argument('-blend', type=float, default=0.03,
-                    help='-correct: distance from the shell of the blended region [m]')
+                    help='-correct: distance from the shell of the blended region [m]; '
+                         'also the radius of u_shell on the walls')
+    ap.add_argument('-wallProject', action='store_true',
+                    help='walls: displacement of the closest shell triangle (the old method) '
+                         'instead of u_shell, the field of the near-wall correction')
     a = ap.parse_args()
     t0 = time.time()
 
@@ -549,10 +589,11 @@ def main():
     roots = procs if procs else [a.case]
 
     if a.correct:
-        global SHELL, FIXED
+        global SHELL, FIXED, WALLKEYS
         shell.coarse_grid(max(a.blend / 3.0, CELL))
         SHELL = shell
         FIXED = fixed_points(roots, shell, a.far, a.fixed)
+        WALLKEYS = wall_keys(roots) if len(roots) > 1 else set()
         jobs = [(r, a.far, a.blend) for r in roots]
         try:
             import multiprocessing as mp
@@ -565,6 +606,13 @@ def main():
                   f'max change {du * 1000:.2f} mm')
         print(f'near-wall correction done ({time.time() - t0:.0f} s)')
         return
+    # wall displacement: u_shell, the same field as the near-wall correction
+    # (smooth between the parts of the wing), so that the layer cells and the
+    # wall under them move alike; the closest triangle decides only whether a
+    # point is within -far of the shell
+    if not a.wallProject:
+        shell.coarse_grid(max(a.blend / 3.0, CELL))
+        fixedgrid = fixed_points(roots, shell, a.far, a.fixed)
     stats = {}
     names = None
     nfar, dmax = 0, 0.0
@@ -593,6 +641,10 @@ def main():
             s = stats.setdefault(name, [0, 0.0, 0, 0.0])
             for v in order:
                 u, d = (None, None) if name in a.fixed else shell.displacement(points[v], a.far)
+                if u is not None and not a.wallProject:
+                    ub, _ = shell.blended(points[v], a.blend, fixedgrid)
+                    if ub is not None:
+                        u = ub
                 if u is None:
                     u = (0.0, 0.0, 0.0)
                     nfar += 1
