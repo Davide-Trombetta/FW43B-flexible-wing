@@ -19,4 +19,4 @@ cleanCase
 rm -rf 0 problemFaces badFaces report logs tools/stlInfo/build \
        constant/triSurface/*.eMesh constant/triSurface/*.obj \
        constant/triSurface/rearSurface.stl constant/extendedFeatureEdgeMesh constant/triSurface/elements.stl \
-       constant/deformed constant/dynamicMeshDict system/controlDict.morph
+       constant/deformed constant/initialField constant/dynamicMeshDict system/controlDict.morph

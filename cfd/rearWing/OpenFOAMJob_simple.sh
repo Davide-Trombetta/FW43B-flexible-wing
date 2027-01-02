@@ -103,7 +103,16 @@ if [ "$KIND" = deformed ]; then
 else
     ./Allrun.pre -angle "$ANGLE" -mesh "$MESH" -cores "$NSLOTS"
 fi
-./Allrun -speed "$SPEED"
+# INIT=rigid: initial field from the rigid run of the same angle, speed, a1 and
+# mesh (Allrun -init), instead of potentialFoam: the deformed wing starts from
+# the flow state of the rigid one
+INIT_CASE=""
+if [ "${INIT:-}" = rigid ]; then
+    INIT_CASE="$BASE/results/simple_a1${A1}_${MESH}/U${SPEED}/flap${ANGLE}/rigid"
+    [ -d "$INIT_CASE/processor0" ] || { echo "INIT=rigid: no decomposed rigid run in $INIT_CASE"; exit 1; }
+    echo "Campo iniziale dalla run rigida: $INIT_CASE"
+fi
+./Allrun -speed "$SPEED" ${INIT_CASE:+-init "$INIT_CASE"}
 echo "Simulazione completata: $CASE_DIR"
 
 bash "$URANS/pack_rigid.sh" -mesh "$CASE_DIR"

@@ -38,13 +38,18 @@ usage () {
 Usage: ${0##*/} [OPTIONS]
 options:
   -continue            continues from the latest time already written
+  -init <case>         initial field mapped from the latest time of another
+                       case (mapFieldsPar -consistent: U p k omega nut), e.g.
+                       the rigid run of the same angle and speed for a
+                       deformed wing, instead of potentialFoam: the run starts
+                       from the flow state of <case>
   -s | -speed <U>      free-stream velocity [m/s]: written as uInf in
                        system/meshParameters before the run (the mesh is not
                        changed: its first layer was designed for the uInf of
                        Allrun.pre, see the y+ of the report)
   -h | -help           help
 
-Runs $SOLVER on the mesh of Allrun.pre: initial field (potentialFoam), run
+Runs $SOLVER on the mesh of Allrun.pre: initial field (potentialFoam, or -init), run
 until the mean Cd and Cl are converged (scripts/convergenceMonitor), checks,
 results report (report/results/results.pdf).
 
@@ -54,9 +59,15 @@ USAGE
 
 continue=false
 speed=""
+init=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
     -continue) continue=true; shift ;;
+    -init)
+        [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
+        init=$2; shift 2
+        [ -d "$init/processor0" ] || usage "-init: no decomposed case in '$init'"
+        ;;
     -s | -speed)
         [ "$#" -ge 2 ] || usage "'$1' option requires an argument"
         speed=$2; shift 2
@@ -102,7 +113,20 @@ fi
 #  writes the potential pressure (as the solver of OpenFOAM.org does).
 #  Never with -continue: it would overwrite the solution.
 potentialInit=$(foamDictionary -entry potentialInit -value constant/caseSettings 2> /dev/null)
-if [ "$continue" = false ] && [ "$potentialInit" = yes ]; then
+if [ "$continue" = false ] && [ -n "$init" ]; then
+    # initial field from the latest time of another case (e.g. the rigid run):
+    # the same patches, the cells mapped by position (the meshes may differ)
+    [ "$(ls -d "$init"/processor* | wc -l)" = "$(ls -d processor* | wc -l)" ] ||
+        { echo "-init: $init has another number of processors"; exit 1; }
+    src=$(ls -d "$init"/processor0/[0-9]* | sed 's|.*/||' | sort -g | tail -1)
+    [ -n "$src" ] && [ "$src" != 0 ] || { echo "-init: no solution in $init"; exit 1; }
+    echo "initial field: $init, time $src (mapFieldsPar)"
+    rm -f log.mapFieldsPar
+    runParallel mapFieldsPar "$init" -consistent -sourceTime latestTime -fields '(U p k omega nut)'
+    tail -5 log.mapFieldsPar | grep -q "^End" ||
+        { echo "mapFieldsPar failed: see logs/log.mapFieldsPar"; exit 1; }
+    echo "initial field: mapped from $init (time $src)" > constant/initialField
+elif [ "$continue" = false ] && [ "$potentialInit" = yes ]; then
     [ -f 0.orig/Phi ] || { echo "potentialInit yes but 0.orig/Phi is missing"; exit 1; }
     rm -f log.potentialFoam             # runParallel skips a command whose log exists
     runParallel potentialFoam -writep
